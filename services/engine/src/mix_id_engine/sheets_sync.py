@@ -62,7 +62,7 @@ def load_or_login_google_credentials(cfg: AppConfig, interactive: bool = False) 
             "Download a Desktop App OAuth JSON from Google Cloud Console."
         )
     flow = InstalledAppFlow.from_client_secrets_file(str(secrets_path), SCOPES)
-    creds = flow.run_local_server(port=0, open_browser=True)
+    creds = flow.run_local_server(port=0, open_browser=True, timeout_seconds=180)
     cfg.token_path.write_text(creds.to_json(), encoding="utf-8")
     cfg.token_path.chmod(0o600)
     return creds
@@ -83,13 +83,12 @@ class OAuthFlowManager:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._attempt_id: int = 0
         self.state: str = "idle"  # idle | pending_browser | authenticated | error
         self.error: str = ""
 
     def start_login(self, cfg: AppConfig) -> str:
         with self._lock:
-            if self.state == "pending_browser":
-                return self.state
             secrets_path = cfg.resolved_client_secrets_file
             if not secrets_path.exists():
                 self.state = "error"
@@ -98,6 +97,8 @@ class OAuthFlowManager:
                     "Pick or paste your Desktop OAuth JSON in Settings first."
                 )
                 return self.state
+            self._attempt_id += 1
+            attempt_id = self._attempt_id
             self.state = "pending_browser"
             self.error = ""
 
@@ -105,18 +106,21 @@ class OAuthFlowManager:
             try:
                 load_or_login_google_credentials(cfg, interactive=True)
                 with self._lock:
-                    self.state = "authenticated"
-                    self.error = ""
+                    if attempt_id == self._attempt_id:
+                        self.state = "authenticated"
+                        self.error = ""
             except Exception as exc:
                 with self._lock:
-                    self.state = "error"
-                    self.error = str(exc)
+                    if attempt_id == self._attempt_id:
+                        self.state = "error"
+                        self.error = str(exc)
 
         threading.Thread(target=_worker, daemon=True).start()
         return self.state
 
     def reset(self) -> None:
         with self._lock:
+            self._attempt_id += 1
             self.state = "idle"
             self.error = ""
 
