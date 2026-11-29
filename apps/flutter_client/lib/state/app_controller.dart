@@ -16,8 +16,10 @@ class AppController extends ChangeNotifier {
   bool engineOnline = false;
   bool busy = false;
   String statusMessage = '';
+  String errorBanner = '';
 
   List<MixSet> sets = [];
+  List<EnrichedSetRow> enrichedSets = [];
   List<Mark> marks = [];
   List<Track> tracks = [];
   AuthStatus authStatus = const AuthStatus();
@@ -45,12 +47,40 @@ class AppController extends ChangeNotifier {
     sets = await store.listSets();
     marks = await store.listMarks();
     tracks = await store.listTracks();
+    _rebuildOfflineEnriched();
     notifyListeners();
 
     if (isAndroid) {
       await mobileAuth.trySilentSignIn();
     }
     await refreshFromEngine();
+  }
+
+  void clearError() {
+    errorBanner = '';
+    notifyListeners();
+  }
+
+  void reportError(String msg) {
+    errorBanner = msg;
+    statusMessage = msg;
+    notifyListeners();
+  }
+
+  void _rebuildOfflineEnriched() {
+    enrichedSets = sets.map((s) {
+      final mList = marks.where((m) => m.setId == s.setId).toList();
+      final done = mList.where((m) => ['CONFIRMED', 'MASHUP_CONFIRMED', 'UNRELEASED_ID'].contains(m.status)).length;
+      final pend = mList.where((m) => ['PENDING', 'AI_QUEUED', 'UNIDENTIFIED'].contains(m.status)).length;
+      final rev = mList.where((m) => m.status == 'NEEDS_REVIEW').length;
+      return EnrichedSetRow(
+        set: s,
+        marksCount: mList.length,
+        confirmedCount: done,
+        pendingCount: pend,
+        needsReviewCount: rev,
+      );
+    }).toList();
   }
 
   Future<void> setEngineUrl(String url) async {
@@ -70,11 +100,13 @@ class AppController extends ChangeNotifier {
   Future<void> refreshFromEngine() async {
     engineOnline = await engine.ping();
     if (!engineOnline) {
+      _rebuildOfflineEnriched();
       notifyListeners();
       return;
     }
     try {
-      final fetchedSets = await engine.listSets();
+      final fetchedEnriched = await engine.listSetsEnriched();
+      final fetchedSets = fetchedEnriched.map((e) => e.set).toList();
       final fetchedMarks = await engine.listMarks();
       final fetchedTracks = await engine.listTracks();
       authStatus = await engine.getGoogleAuthStatus();
@@ -83,19 +115,38 @@ class AppController extends ChangeNotifier {
         mobileSpreadsheetId = authStatus.spreadsheetId;
       }
 
+      enrichedSets = fetchedEnriched;
       sets = fetchedSets;
       marks = fetchedMarks;
       tracks = fetchedTracks;
+      errorBanner = '';
       await store.upsertSets(sets);
       await store.upsertMarks(marks);
       await store.upsertTracks(tracks);
     } catch (e) {
-      statusMessage = e.toString();
+      errorBanner = 'Engine sync error: $e';
+      statusMessage = errorBanner;
     }
     notifyListeners();
   }
 
   Future<MixSet> addSet(String title, {String sourceUrl = '', String? localPath}) async {
+    if (engineOnline && localPath != null && localPath.isNotEmpty) {
+      final f = File(localPath);
+      await engine.importSelectedFiles(f.parent.path, [localPath]);
+      await refreshFromEngine();
+      final match = sets.firstWhere(
+        (s) => localPath.endsWith(s.localRelPath) || s.title == title,
+        orElse: () => sets.first,
+      );
+      return match;
+    }
+    if (engineOnline && sourceUrl.isNotEmpty) {
+      final res = await engine.createSetFromUrl(sourceUrl, title: title);
+      await refreshFromEngine();
+      return MixSet.fromJson(res['set'] as Map<String, dynamic>);
+    }
+
     MixSet created;
     if (engineOnline) {
       created = await engine.createSet(title: title, sourceUrl: sourceUrl);
@@ -115,6 +166,7 @@ class AppController extends ChangeNotifier {
     }
     await store.upsertSets([created], dirty: !engineOnline);
     sets = [created, ...sets];
+    _rebuildOfflineEnriched();
     notifyListeners();
     return created;
   }

@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../models/mix_models.dart';
 import '../state/app_controller.dart';
 import 'set_detail_screen.dart';
 
@@ -14,7 +15,163 @@ class SetsScreen extends StatefulWidget {
 
 class _SetsScreenState extends State<SetsScreen> {
   String _search = '';
-  String _verdictFilter = '';
+  String _subtab = 'all';
+
+  Future<void> _showFolderImporterDialog() async {
+    if (!widget.ctrl.engineOnline) {
+      widget.ctrl.reportError('Start the local engine (`mix-id serve`) to browse & import folders.');
+      return;
+    }
+    final defaultRoot = widget.ctrl.settings.watchRoots.isNotEmpty
+        ? widget.ctrl.settings.watchRoots.first
+        : '/mnt/ssd/Mixes';
+    final folderCtrl = TextEditingController(text: defaultRoot);
+    List<FolderPreviewItem> items = [];
+    bool loading = false;
+    String dialogErr = '';
+
+    Future<void> loadPreview(StateSetter setDialogState) async {
+      setDialogState(() {
+        loading = true;
+        dialogErr = '';
+      });
+      try {
+        items = await widget.ctrl.engine.previewFolder(folderCtrl.text.trim());
+      } catch (e) {
+        dialogErr = '$e';
+      } finally {
+        setDialogState(() => loading = false);
+      }
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          if (items.isEmpty && !loading && dialogErr.isEmpty) {
+            Future.microtask(() => loadPreview(setDialogState));
+          }
+          final selectedCount = items.where((i) => i.selected).length;
+          return AlertDialog(
+            title: const Text('Selective Folder Importer'),
+            content: SizedBox(
+              width: 640,
+              height: 440,
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: folderCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Folder Path',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: () async {
+                          final pickedDir = await FilePicker.platform.getDirectoryPath();
+                          if (pickedDir != null) {
+                            folderCtrl.text = pickedDir;
+                            await loadPreview(setDialogState);
+                          }
+                        },
+                        child: const Text('Browse'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () => loadPreview(setDialogState),
+                        child: const Text('Preview'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      TextButton(
+                        onPressed: () => setDialogState(() {
+                          for (final it in items) {
+                            it.selected = !it.alreadyImported;
+                          }
+                        }),
+                        child: const Text('Select All New'),
+                      ),
+                      TextButton(
+                        onPressed: () => setDialogState(() {
+                          for (final it in items) {
+                            it.selected = false;
+                          }
+                        }),
+                        child: const Text('Clear'),
+                      ),
+                      const Spacer(),
+                      Text('${items.length} files • $selectedCount selected'),
+                    ],
+                  ),
+                  if (dialogErr.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(dialogErr, style: const TextStyle(color: Colors.redAccent)),
+                    ),
+                  Expanded(
+                    child: loading
+                        ? const Center(child: CircularProgressIndicator())
+                        : ListView.builder(
+                            itemCount: items.length,
+                            itemBuilder: (c, idx) {
+                              final it = items[idx];
+                              return CheckboxListTile(
+                                value: it.selected,
+                                onChanged: (v) => setDialogState(() => it.selected = v ?? false),
+                                title: Text(it.relPath, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                subtitle: Text('${it.sizeMb} MB${it.inFavs ? " • Favs/" : ""}'),
+                                secondary: Chip(label: Text(it.alreadyImported ? 'Imported' : 'New')),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+              FilledButton(
+                onPressed: selectedCount == 0
+                    ? null
+                    : () async {
+                        final paths = items.where((i) => i.selected).map((i) => i.path).toList();
+                        try {
+                          final res = await widget.ctrl.engine.importSelectedFiles(
+                            folderCtrl.text.trim(),
+                            paths,
+                          );
+                          await widget.ctrl.refreshFromEngine();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Imported ${res['created_sets']} new, ${res['linked_existing']} linked.',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          setDialogState(() => dialogErr = '$e');
+                        }
+                      },
+                child: Text('Import Selected ($selectedCount)'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 
   Future<void> _showAddSetDialog() async {
     final titleCtrl = TextEditingController();
@@ -25,36 +182,44 @@ class _SetsScreenState extends State<SetsScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Add Set'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: titleCtrl,
-                decoration: const InputDecoration(labelText: 'Set Title'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(labelText: 'YouTube / SoundCloud URL (optional)'),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () async {
-                  final res = await FilePicker.platform.pickFiles(type: FileType.media);
-                  if (res != null && res.files.single.path != null) {
-                    setDialogState(() {
-                      pickedPath = res.files.single.path;
-                      if (titleCtrl.text.trim().isEmpty) {
-                        titleCtrl.text = res.files.single.name;
-                      }
-                    });
-                  }
-                },
-                icon: const Icon(Icons.video_file_outlined),
-                label: Text(pickedPath == null ? 'Pick Local Media File' : pickedPath!),
-              ),
-            ],
+          title: const Text('Add Set / File / URL'),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Set Title (auto-filled for files/URLs if blank)',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: urlCtrl,
+                  decoration: const InputDecoration(labelText: 'YouTube / SoundCloud URL (optional)'),
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    final res = await FilePicker.platform.pickFiles(type: FileType.media);
+                    if (res != null && res.files.single.path != null) {
+                      setDialogState(() {
+                        pickedPath = res.files.single.path;
+                        if (titleCtrl.text.trim().isEmpty) {
+                          titleCtrl.text = res.files.single.name;
+                        }
+                      });
+                    }
+                  },
+                  icon: const Icon(Icons.video_file_outlined),
+                  label: Text(
+                    pickedPath == null ? 'Pick Local Audio/Video File' : pickedPath!,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -64,37 +229,50 @@ class _SetsScreenState extends State<SetsScreen> {
       ),
     );
 
-    if (confirmed == true && titleCtrl.text.trim().isNotEmpty) {
-      final created = await widget.ctrl.addSet(
-        titleCtrl.text.trim(),
-        sourceUrl: urlCtrl.text.trim(),
-        localPath: pickedPath,
-      );
-      if (mounted) {
-        Navigator.push(
-          context,
-          MaterialPageRoute(builder: (_) => SetDetailScreen(ctrl: widget.ctrl, setItem: created)),
+    if (confirmed == true &&
+        (titleCtrl.text.trim().isNotEmpty || urlCtrl.text.trim().isNotEmpty || pickedPath != null)) {
+      try {
+        final created = await widget.ctrl.addSet(
+          titleCtrl.text.trim(),
+          sourceUrl: urlCtrl.text.trim(),
+          localPath: pickedPath,
         );
+        if (mounted) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => SetDetailScreen(ctrl: widget.ctrl, setItem: created)),
+          );
+        }
+      } catch (e) {
+        widget.ctrl.reportError('Add Set failed: $e');
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final sets = widget.ctrl.sets.where((s) {
-      final matchesVerdict = _verdictFilter.isEmpty || s.verdict == _verdictFilter;
+    final rows = widget.ctrl.enrichedSets;
+    final counts = <String, int>{
+      'unlistened': rows.where((r) => r.subtabCategory == 'unlistened').length,
+      'in_progress': rows.where((r) => r.subtabCategory == 'in_progress').length,
+      'listened': rows.where((r) => r.subtabCategory == 'listened').length,
+      'archive': rows.where((r) => r.subtabCategory == 'archive').length,
+      'all': rows.length,
+    };
+
+    final filtered = rows.where((r) {
+      if (_subtab != 'all' && r.subtabCategory != _subtab) return false;
       final q = _search.toLowerCase();
-      final matchesSearch = q.isEmpty ||
-          s.title.toLowerCase().contains(q) ||
-          s.localRelPath.toLowerCase().contains(q);
-      return matchesVerdict && matchesSearch;
+      if (q.isEmpty) return true;
+      return r.set.title.toLowerCase().contains(q) ||
+          r.set.localRelPath.toLowerCase().contains(q);
     }).toList();
 
     return Scaffold(
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
             child: Row(
               children: [
                 Expanded(
@@ -109,63 +287,118 @@ class _SetsScreenState extends State<SetsScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                DropdownButton<String>(
-                  value: _verdictFilter,
-                  items: const [
-                    DropdownMenuItem(value: '', child: Text('All')),
-                    DropdownMenuItem(value: 'INCOMPLETE', child: Text('Incomplete')),
-                    DropdownMenuItem(value: 'LISTENING', child: Text('Listening')),
-                    DropdownMenuItem(value: 'AMAZING', child: Text('Amazing')),
-                    DropdownMenuItem(value: 'KEEP', child: Text('Keep')),
-                    DropdownMenuItem(value: 'ARCHIVED', child: Text('Archive')),
-                    DropdownMenuItem(value: 'DELETE', child: Text('Delete')),
-                  ],
-                  onChanged: (v) => setState(() => _verdictFilter = v ?? ''),
+                OutlinedButton.icon(
+                  onPressed: _showFolderImporterDialog,
+                  icon: const Icon(Icons.folder_open),
+                  label: const Text('Import Folder'),
                 ),
-                if (widget.ctrl.engineOnline)
-                  IconButton(
-                    tooltip: 'Scan Watch Roots',
-                    onPressed: () async {
-                      await widget.ctrl.engine.scanWatchRoots();
-                      await widget.ctrl.refreshFromEngine();
-                    },
-                    icon: const Icon(Icons.folder_copy_outlined),
-                  ),
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  onPressed: _showAddSetDialog,
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add File / URL'),
+                ),
               ],
             ),
           ),
-          Expanded(
-            child: ListView.separated(
-              itemCount: sets.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
-              itemBuilder: (ctx, i) {
-                final s = sets[i];
-                return ListTile(
-                  title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-                  subtitle: Text(
-                    s.localRelPath.isNotEmpty
-                        ? s.localRelPath
-                        : (s.sourceUrl.isNotEmpty ? s.sourceUrl : 'No local file linked'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Row(
+              children: [
+                for (final entry in const [
+                  ('all', 'All'),
+                  ('unlistened', 'Unlistened'),
+                  ('in_progress', 'In Progress'),
+                  ('listened', 'Listened / Active'),
+                  ('archive', 'Archive'),
+                ]) ...[
+                  ChoiceChip(
+                    label: Text('${entry.$2} (${counts[entry.$1] ?? 0})'),
+                    selected: _subtab == entry.$1,
+                    onSelected: (_) => setState(() => _subtab = entry.$1),
                   ),
-                  trailing: Chip(label: Text(s.verdict)),
-                  onTap: () => Navigator.push(
-                    ctx,
-                    MaterialPageRoute(
-                      builder: (_) => SetDetailScreen(ctrl: widget.ctrl, setItem: s),
-                    ),
-                  ),
-                );
-              },
+                  const SizedBox(width: 8),
+                ],
+              ],
             ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: filtered.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          widget.ctrl.engineOnline
+                              ? 'No sets match this filter.'
+                              : 'Offline and no local sets cached yet.',
+                          style: const TextStyle(fontSize: 15),
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            if (!widget.ctrl.engineOnline)
+                              FilledButton.icon(
+                                onPressed: widget.ctrl.refreshFromEngine,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Reconnect Engine'),
+                              ),
+                            OutlinedButton.icon(
+                              onPressed: _showFolderImporterDialog,
+                              icon: const Icon(Icons.folder_open),
+                              label: const Text('Import Folder'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: _showAddSetDialog,
+                              icon: const Icon(Icons.add),
+                              label: const Text('Add File / URL'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (ctx, i) {
+                      final r = filtered[i];
+                      final s = r.set;
+                      final metaParts = <String>[
+                        s.localRelPath.isNotEmpty
+                            ? s.localRelPath
+                            : (s.sourceUrl.isNotEmpty ? s.sourceUrl : 'Doc entry (no local file)'),
+                        if (r.marksCount > 0) '${r.confirmedCount}/${r.marksCount} marks done',
+                        if (r.cuesCount > 0) '${r.cuesCount} cues',
+                        if (r.readyToArchive) 'Ready for Archive',
+                      ];
+                      return ListTile(
+                        title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(
+                          metaParts.join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: Chip(label: Text(s.verdict)),
+                        onTap: () => Navigator.push(
+                          ctx,
+                          MaterialPageRoute(
+                            builder: (_) => SetDetailScreen(ctrl: widget.ctrl, setItem: s),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _showAddSetDialog,
         icon: const Icon(Icons.add),
-        label: const Text('Add Set'),
+        label: const Text('Add Set / File'),
       ),
     );
   }

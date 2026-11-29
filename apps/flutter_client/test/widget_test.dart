@@ -52,6 +52,8 @@ void main() {
     expect(find.text('Verify'), findsWidgets);
     expect(find.text('Soulseek'), findsWidgets);
     expect(find.text('Settings'), findsWidgets);
+    expect(find.text('Import Folder'), findsOneWidget);
+    expect(find.text('Add File / URL'), findsOneWidget);
     expect(find.text('Test Boiler Room Set'), findsOneWidget);
 
     await tester.tap(find.text('Test Boiler Room Set'));

@@ -22,6 +22,8 @@ class _HomeShellState extends State<HomeShell> {
     return ListenableBuilder(
       listenable: widget.ctrl,
       builder: (context, _) {
+        final reviewCount = widget.ctrl.marks.where((m) => m.status == 'NEEDS_REVIEW').length;
+        final queuedCount = widget.ctrl.tracks.where((t) => t.downloadState == 'QUEUED').length;
         final pages = [
           SetsScreen(ctrl: widget.ctrl),
           VerifyScreen(ctrl: widget.ctrl),
@@ -35,14 +37,20 @@ class _HomeShellState extends State<HomeShell> {
             title: const Text('Mix-ID'),
             actions: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Chip(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: ActionChip(
                   avatar: Icon(
                     widget.ctrl.engineOnline ? Icons.cloud_done : Icons.offline_bolt,
                     size: 16,
                   ),
-                  label: Text(widget.ctrl.engineOnline ? 'Engine Online' : 'Offline / Direct'),
+                  label: Text(widget.ctrl.engineOnline ? 'Engine Online' : 'Offline • Retry'),
+                  onPressed: widget.ctrl.refreshFromEngine,
                 ),
+              ),
+              IconButton(
+                tooltip: 'Refresh from Engine',
+                onPressed: widget.ctrl.refreshFromEngine,
+                icon: const Icon(Icons.refresh),
               ),
               IconButton(
                 tooltip: 'Sync with Google Sheets',
@@ -57,21 +65,70 @@ class _HomeShellState extends State<HomeShell> {
               ),
             ],
           ),
-          body: Row(
+          body: Column(
             children: [
-              if (isWide)
-                NavigationRail(
-                  selectedIndex: _index,
-                  onDestinationSelected: (i) => setState(() => _index = i),
-                  labelType: NavigationRailLabelType.all,
-                  destinations: const [
-                    NavigationRailDestination(icon: Icon(Icons.library_music), label: Text('Sets')),
-                    NavigationRailDestination(icon: Icon(Icons.hearing), label: Text('Verify')),
-                    NavigationRailDestination(icon: Icon(Icons.download), label: Text('Soulseek')),
-                    NavigationRailDestination(icon: Icon(Icons.settings), label: Text('Settings')),
+              if (widget.ctrl.errorBanner.isNotEmpty)
+                Material(
+                  color: Colors.red.shade900.withAlpha(110),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.error_outline, color: Colors.redAccent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            widget.ctrl.errorBanner,
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: widget.ctrl.clearError,
+                          child: const Text('Dismiss'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: Row(
+                  children: [
+                    if (isWide)
+                      NavigationRail(
+                        selectedIndex: _index,
+                        onDestinationSelected: (i) => setState(() => _index = i),
+                        labelType: NavigationRailLabelType.all,
+                        destinations: [
+                          const NavigationRailDestination(
+                            icon: Icon(Icons.library_music),
+                            label: Text('Sets'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Badge(
+                              isLabelVisible: reviewCount > 0,
+                              label: Text('$reviewCount'),
+                              child: const Icon(Icons.hearing),
+                            ),
+                            label: const Text('Verify'),
+                          ),
+                          NavigationRailDestination(
+                            icon: Badge(
+                              isLabelVisible: queuedCount > 0,
+                              label: Text('$queuedCount'),
+                              child: const Icon(Icons.download),
+                            ),
+                            label: const Text('Soulseek'),
+                          ),
+                          const NavigationRailDestination(
+                            icon: Icon(Icons.settings),
+                            label: Text('Settings'),
+                          ),
+                        ],
+                      ),
+                    Expanded(child: pages[_index]),
                   ],
                 ),
-              Expanded(child: pages[_index]),
+              ),
             ],
           ),
           bottomNavigationBar: isWide
@@ -79,11 +136,25 @@ class _HomeShellState extends State<HomeShell> {
               : NavigationBar(
                   selectedIndex: _index,
                   onDestinationSelected: (i) => setState(() => _index = i),
-                  destinations: const [
-                    NavigationDestination(icon: Icon(Icons.library_music), label: 'Sets'),
-                    NavigationDestination(icon: Icon(Icons.hearing), label: 'Verify'),
-                    NavigationDestination(icon: Icon(Icons.download), label: 'Soulseek'),
-                    NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
+                  destinations: [
+                    const NavigationDestination(icon: Icon(Icons.library_music), label: 'Sets'),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: reviewCount > 0,
+                        label: Text('$reviewCount'),
+                        child: const Icon(Icons.hearing),
+                      ),
+                      label: 'Verify',
+                    ),
+                    NavigationDestination(
+                      icon: Badge(
+                        isLabelVisible: queuedCount > 0,
+                        label: Text('$queuedCount'),
+                        child: const Icon(Icons.download),
+                      ),
+                      label: 'Soulseek',
+                    ),
+                    const NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
                   ],
                 ),
         );

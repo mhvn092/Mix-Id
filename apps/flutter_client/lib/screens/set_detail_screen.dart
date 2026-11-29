@@ -13,202 +13,430 @@ class SetDetailScreen extends StatefulWidget {
 }
 
 class _SetDetailScreenState extends State<SetDetailScreen> {
+  final _scrollCtrl = ScrollController();
   final _tsCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
-  late String _verdict;
+  late MixSet _set;
+  List<Mark> _marks = [];
+  List<SetTracklistCue> _cues = [];
+  bool _loading = false;
+  bool _identifyingAll = false;
+  String _error = '';
 
   @override
   void initState() {
     super.initState();
-    _verdict = widget.setItem.verdict;
+    _set = widget.setItem;
+    _marks = widget.ctrl.marks.where((m) => m.setId == _set.setId).toList()
+      ..sort((a, b) => a.startSec.compareTo(b.startSec));
+    _loadDetail(scrollToTop: true);
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    _tsCtrl.dispose();
+    _noteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadDetail({bool scrollToTop = false}) async {
+    if (!widget.ctrl.engineOnline) return;
+    setState(() => _loading = true);
+    try {
+      final detail = await widget.ctrl.engine.getSetDetail(_set.setId);
+      if (!mounted) return;
+      setState(() {
+        _set = detail.set;
+        _marks = detail.marks;
+        _cues = detail.tracklist;
+      });
+      if (scrollToTop && _scrollCtrl.hasClients) {
+        _scrollCtrl.jumpTo(0);
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Load set failed: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
   }
 
   Future<void> _logRating(int rating) async {
     final raw = _tsCtrl.text.trim().isEmpty ? '0:00' : _tsCtrl.text.trim();
     final sec = parseTimestampToSeconds(raw);
-    await widget.ctrl.addTimestampMark(
-      setId: widget.setItem.setId,
-      startSec: sec,
-      rawLabel: raw,
-      rating: rating,
-      note: _noteCtrl.text.trim(),
-    );
-    _tsCtrl.clear();
-    _noteCtrl.clear();
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Logged $raw (${rating == 0 ? "OK" : "★" * rating})')),
+    try {
+      final created = await widget.ctrl.addTimestampMark(
+        setId: _set.setId,
+        startSec: sec,
+        rawLabel: raw,
+        rating: rating,
+        note: _noteCtrl.text.trim(),
       );
-      setState(() {});
+      _tsCtrl.clear();
+      _noteCtrl.clear();
+      if (!widget.ctrl.engineOnline) {
+        setState(() => _marks = [created, ..._marks]);
+      } else {
+        await _loadDetail();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Logged $raw (${rating == 0 ? "OK" : "★" * rating})')),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = 'Log timestamp failed: $e');
     }
   }
 
   Future<void> _changeVerdict(String verdict, {bool trashFile = false}) async {
     try {
+      setState(() => _error = '');
       if (widget.ctrl.engineOnline) {
-        await widget.ctrl.engine.updateSetVerdict(
-          widget.setItem.setId,
+        final updated = await widget.ctrl.engine.updateSetVerdict(
+          _set.setId,
           verdict,
           trashFile: trashFile,
         );
+        _set = updated;
         await widget.ctrl.refreshFromEngine();
       }
-      setState(() => _verdict = verdict);
-    } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Blocked: $e')));
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Updated verdict -> $verdict')),
+        );
       }
+    } catch (e) {
+      setState(() => _error = 'Blocked: $e');
+    }
+  }
+
+  Future<void> _extractTracklist() async {
+    setState(() {
+      _error = '';
+      _loading = true;
+    });
+    try {
+      final res = await widget.ctrl.engine.extractSetTracklist(_set.setId);
+      await widget.ctrl.refreshFromEngine();
+      await _loadDetail();
+      final cuesFound = (res['cues_found'] as num?)?.toInt() ?? 0;
+      final matched = (res['marks_matched'] as num?)?.toInt() ?? 0;
+      final ytErr = (res['youtube_error'] ?? '').toString();
+      if (cuesFound > 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Extracted $cuesFound cue(s), matched $matched mark(s)!')),
+          );
+        }
+      } else {
+        setState(() {
+          _error = ytErr.isNotEmpty
+              ? ytErr
+              : 'No online tracklist found on YouTube / mixes.wiki / setlist.fm. Use Identify All to fingerprint audio.';
+        });
+      }
+    } catch (e) {
+      setState(() => _error = 'Extract failed: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _identifyAll() async {
+    setState(() {
+      _error = '';
+      _identifyingAll = true;
+    });
+    try {
+      final res = await widget.ctrl.engine.resolveAllForSet(_set.setId);
+      await widget.ctrl.refreshFromEngine();
+      await _loadDetail();
+      final errs = (res['errors'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+      if (errs.isNotEmpty) {
+        setState(() => _error = errs.join(' | '));
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Identify All done: ${res['needs_review'] ?? 0} ready for A/B review, ${res['ai_queued'] ?? 0} queued for AI.',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = 'Identify All failed: $e');
+    } finally {
+      if (mounted) setState(() => _identifyingAll = false);
+    }
+  }
+
+  Future<void> _queueCueTrack(SetTracklistCue cue, {required bool confirm}) async {
+    try {
+      final tsSec = cue.cueStartSec ?? 0;
+      final tsText = cue.cueStartSec != null ? formatSeconds(tsSec) : '#${cue.cueIndex + 1}';
+      final m = await widget.ctrl.addTimestampMark(
+        setId: _set.setId,
+        startSec: tsSec,
+        rawLabel: tsText,
+        rating: 2,
+        note: cue.rawEntry,
+      );
+      if (confirm && cue.parsedArtist.isNotEmpty && cue.parsedTitle.isNotEmpty) {
+        await widget.ctrl.engine.confirmMark(
+          m.markId,
+          artist: cue.parsedArtist,
+          title: cue.parsedTitle,
+        );
+      }
+      await widget.ctrl.refreshFromEngine();
+      await _loadDetail();
+    } catch (e) {
+      setState(() => _error = 'Cue action failed: $e');
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final setMarks =
-        widget.ctrl.marks.where((m) => m.setId == widget.setItem.setId).toList();
+    final pendingCount = _marks.where((m) => m.status == 'PENDING' || m.status == 'UNIDENTIFIED').length;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.setItem.title),
+        title: Text(_set.title, overflow: TextOverflow.ellipsis),
         actions: [
-          if (widget.ctrl.engineOnline)
-            IconButton(
-              tooltip: 'Extract Tracklist Cues',
-              icon: const Icon(Icons.playlist_add_check),
-              onPressed: () async {
-                final res = await widget.ctrl.engine.extractSetTracklist(widget.setItem.setId);
-                await widget.ctrl.refreshFromEngine();
-                if (context.mounted) {
-                  final err = (res['youtube_error'] ?? '').toString();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        (res['cues_found'] ?? 0) > 0
-                            ? 'Extracted ${res['cues_found']} cues'
-                            : (err.isNotEmpty ? err : 'No online cues found'),
-                      ),
-                    ),
-                  );
-                }
-                if (mounted) setState(() {});
-              },
-            ),
-          if (widget.ctrl.engineOnline &&
-              setMarks.any((m) => m.status == 'PENDING' || m.status == 'UNIDENTIFIED'))
-            IconButton(
-              tooltip: 'Identify All Pending',
-              icon: const Icon(Icons.auto_awesome),
-              onPressed: () async {
-                final res = await widget.ctrl.engine.resolveAllForSet(widget.setItem.setId);
-                await widget.ctrl.refreshFromEngine();
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Identified ${res['needs_review'] ?? 0} tracks'),
-                    ),
-                  );
-                }
-                if (mounted) setState(() {});
-              },
-            ),
+          IconButton(
+            tooltip: 'Refresh Set',
+            onPressed: _loading ? null : () => _loadDetail(scrollToTop: true),
+            icon: const Icon(Icons.refresh),
+          ),
         ],
       ),
-      body: Column(
+      body: ListView(
+        controller: _scrollCtrl,
+        padding: const EdgeInsets.all(14),
         children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              children: [
-                Wrap(
-                  spacing: 8,
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    for (final v in ['LISTENING', 'INCOMPLETE', 'KEEP', 'AMAZING', 'ARCHIVED', 'DELETE'])
-                      ChoiceChip(
-                        label: Text(v == 'AMAZING' ? 'AMAZING -> Favs' : v),
-                        selected: _verdict == v,
-                        onSelected: (_) => _changeVerdict(v, trashFile: v == 'DELETE'),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 130,
-                      child: TextField(
-                        controller: _tsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'MM:SS',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _noteCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Note (optional)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
+                    Text(_set.title, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${_set.localRelPath.isNotEmpty ? _set.localRelPath : (_set.sourceUrl.isNotEmpty ? _set.sourceUrl : "No local file")} • ${_cues.length} cue(s)',
+                      style: TextStyle(color: Colors.grey.shade400, fontSize: 13),
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(child: OutlinedButton(onPressed: () => _logRating(0), child: const Text('OK'))),
-                    const SizedBox(width: 6),
-                    Expanded(child: OutlinedButton(onPressed: () => _logRating(1), child: const Text('★'))),
-                    const SizedBox(width: 6),
-                    Expanded(child: FilledButton.tonal(onPressed: () => _logRating(2), child: const Text('★★'))),
-                    const SizedBox(width: 6),
-                    Expanded(child: FilledButton(onPressed: () => _logRating(3), child: const Text('★★★'))),
-                  ],
-                ),
-              ],
-            ),
+              ),
+              Chip(label: Text(_set.verdict)),
+            ],
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: ListView.builder(
-              itemCount: setMarks.length,
-              itemBuilder: (ctx, i) {
-                final m = setMarks[i];
-                final ct = m.confirmedTrack;
-                final c0 = m.candidates.isNotEmpty ? m.candidates.first : null;
-                final trackLabel = ct != null
-                    ? '${ct.canonicalArtist} - ${ct.canonicalTitle}'
-                    : (c0 != null ? '${c0.artist} - ${c0.title}' : '');
-                final baseTs = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
-                return ListTile(
-                  leading: Text(
-                    m.rating == 0 ? 'OK' : '★' * m.rating,
-                    style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
-                  ),
-                  title: Text(
-                    trackLabel.isNotEmpty ? '$baseTs — $trackLabel' : baseTs,
-                  ),
-                  subtitle: Text('${m.status} ${m.userNote}'.trim()),
-                  trailing: widget.ctrl.engineOnline &&
-                          (m.status == 'PENDING' || m.status == 'UNIDENTIFIED' || m.status == 'AI_QUEUED')
-                      ? TextButton(
-                          onPressed: () async {
-                            await widget.ctrl.engine.resolveMark(m.markId);
-                            await widget.ctrl.refreshFromEngine();
-                            setState(() {});
-                          },
-                          child: const Text('Identify'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final entry in const [
+                ('AMAZING', 'Amazing -> Favs'),
+                ('KEEP', 'Keep'),
+                ('INCOMPLETE', 'Incomplete'),
+                ('ARCHIVED', 'Archive Set'),
+                ('DELETE', 'Delete (Safe Trash)'),
+              ])
+                ChoiceChip(
+                  label: Text(entry.$2),
+                  selected: _set.verdict == entry.$1,
+                  onSelected: (_) => _changeVerdict(entry.$1, trashFile: entry.$1 == 'DELETE'),
+                ),
+              if (widget.ctrl.engineOnline && (_set.sourceUrl.isNotEmpty || _set.youtubeId.isNotEmpty))
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _extractTracklist,
+                  icon: const Icon(Icons.playlist_add_check),
+                  label: const Text('Extract YT / DB Cues'),
+                ),
+              if (widget.ctrl.engineOnline && pendingCount > 0)
+                FilledButton.icon(
+                  onPressed: _identifyingAll ? null : _identifyAll,
+                  icon: _identifyingAll
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : (m.status == 'CONFIRMED' || m.status == 'MASHUP_CONFIRMED'
-                          ? const Icon(Icons.check_circle, color: Colors.green)
-                          : null),
-                );
-              },
+                      : const Icon(Icons.auto_awesome),
+                  label: Text(_identifyingAll ? 'Identifying...' : 'Identify All ($pendingCount)'),
+                ),
+            ],
+          ),
+          if (_error.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Card(
+              color: Colors.red.shade900.withAlpha(110),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline, color: Colors.redAccent),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_error)),
+                    TextButton(onPressed: () => setState(() => _error = ''), child: const Text('Dismiss')),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('QUICK TIMESTAMP LOGGER', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 130,
+                        child: TextField(
+                          controller: _tsCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'MM:SS',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _noteCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Note (optional)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(child: OutlinedButton(onPressed: () => _logRating(0), child: const Text('OK'))),
+                      const SizedBox(width: 6),
+                      Expanded(child: OutlinedButton(onPressed: () => _logRating(1), child: const Text('★'))),
+                      const SizedBox(width: 6),
+                      Expanded(child: FilledButton.tonal(onPressed: () => _logRating(2), child: const Text('★★'))),
+                      const SizedBox(width: 6),
+                      Expanded(child: FilledButton.tonal(onPressed: () => _logRating(3), child: const Text('★★★'))),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
+          const SizedBox(height: 12),
+          if (_marks.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 12),
+              child: Text('No timestamps logged yet.'),
+            )
+          else
+            Card(
+              child: Column(
+                children: [
+                  for (final m in _marks) ...[
+                    Builder(builder: (context) {
+                      final ct = m.confirmedTrack;
+                      final c0 = m.candidates.isNotEmpty ? m.candidates.first : null;
+                      final trackLabel = ct != null
+                          ? '${ct.canonicalArtist} - ${ct.canonicalTitle}${ct.mixOrVersion.isNotEmpty ? " (${ct.mixOrVersion})" : ""}'
+                          : (c0 != null ? '${c0.artist} - ${c0.title}' : '');
+                      final ts = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
+                      final isConfirmed = m.status == 'CONFIRMED' || m.status == 'MASHUP_CONFIRMED';
+                      return ListTile(
+                        leading: Text(
+                          m.rating == 0 ? 'OK' : '★' * m.rating,
+                          style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+                        ),
+                        title: Text(trackLabel.isNotEmpty ? '$ts — $trackLabel' : ts),
+                        subtitle: Text('${m.status}${m.userNote.isNotEmpty ? " • ${m.userNote}" : ""}'),
+                        trailing: isConfirmed
+                            ? Wrap(
+                                spacing: 6,
+                                children: [
+                                  if (ct != null) Chip(label: Text(ct.downloadState)),
+                                  const Chip(label: Text('✓ Confirmed')),
+                                ],
+                              )
+                            : (m.status == 'UNRELEASED_ID'
+                                ? const Chip(label: Text('ID Watchlist'))
+                                : (widget.ctrl.engineOnline &&
+                                        (m.status == 'PENDING' || m.status == 'UNIDENTIFIED')
+                                    ? OutlinedButton(
+                                        onPressed: () async {
+                                          try {
+                                            final res = await widget.ctrl.engine.resolveMark(m.markId);
+                                            await widget.ctrl.refreshFromEngine();
+                                            await _loadDetail();
+                                            final err = (res['error'] ?? '').toString();
+                                            if (err.isNotEmpty) setState(() => _error = err);
+                                          } catch (e) {
+                                            setState(() => _error = 'Identify failed: $e');
+                                          }
+                                        },
+                                        child: const Text('Identify'),
+                                      )
+                                    : Chip(label: Text(m.status)))),
+                      );
+                    }),
+                    const Divider(height: 1),
+                  ],
+                ],
+              ),
+            ),
+          if (_cues.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'EXTRACTED SET TRACKLIST (${_cues.length})',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    for (final cue in _cues) ...[
+                      ListTile(
+                        dense: true,
+                        title: Text(
+                          '${cue.cueStartSec != null ? formatSeconds(cue.cueStartSec!) : "#${cue.cueIndex + 1}"} — ${(cue.parsedArtist.isNotEmpty && cue.parsedTitle.isNotEmpty) ? "${cue.parsedArtist} - ${cue.parsedTitle}" : cue.rawEntry}',
+                        ),
+                        trailing: (cue.parsedArtist.isNotEmpty &&
+                                cue.parsedTitle.isNotEmpty &&
+                                cue.parsedTitle.toUpperCase() != 'ID')
+                            ? FilledButton.tonal(
+                                onPressed: () => _queueCueTrack(cue, confirm: true),
+                                child: const Text('+ Confirm ★★'),
+                              )
+                            : OutlinedButton(
+                                onPressed: () => _queueCueTrack(cue, confirm: false),
+                                child: const Text('+ Mark'),
+                              ),
+                      ),
+                      const Divider(height: 1),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -491,4 +491,125 @@ class EngineSettings {
       );
 }
 
+class SetTracklistCue {
+  final String setId;
+  final int cueIndex;
+  final int? cueStartSec;
+  final int? cueEndSec;
+  final String rawEntry;
+  final String parsedArtist;
+  final String parsedTitle;
+  final String trackKind;
+  final bool isOverlayW;
+  final String sourceUrl;
+
+  const SetTracklistCue({
+    required this.setId,
+    required this.cueIndex,
+    this.cueStartSec,
+    this.cueEndSec,
+    required this.rawEntry,
+    this.parsedArtist = '',
+    this.parsedTitle = '',
+    this.trackKind = 'RELEASED',
+    this.isOverlayW = false,
+    this.sourceUrl = '',
+  });
+
+  factory SetTracklistCue.fromJson(Map<String, dynamic> j) => SetTracklistCue(
+        setId: (j['set_id'] ?? '') as String,
+        cueIndex: (j['cue_index'] as num?)?.toInt() ?? 0,
+        cueStartSec: (j['cue_start_sec'] as num?)?.toInt(),
+        cueEndSec: (j['cue_end_sec'] as num?)?.toInt(),
+        rawEntry: (j['raw_entry'] ?? '') as String,
+        parsedArtist: (j['parsed_artist'] ?? '') as String,
+        parsedTitle: (j['parsed_title'] ?? '') as String,
+        trackKind: (j['track_kind'] ?? 'RELEASED') as String,
+        isOverlayW: j['is_overlay_w'] == true || j['is_overlay_w'] == 1,
+        sourceUrl: (j['source_url'] ?? '') as String,
+      );
+}
+
+class EnrichedSetRow {
+  final MixSet set;
+  final int marksCount;
+  final int confirmedCount;
+  final int pendingCount;
+  final int needsReviewCount;
+  final int undownloadedCount;
+  final int cuesCount;
+  final bool readyToArchive;
+
+  const EnrichedSetRow({
+    required this.set,
+    this.marksCount = 0,
+    this.confirmedCount = 0,
+    this.pendingCount = 0,
+    this.needsReviewCount = 0,
+    this.undownloadedCount = 0,
+    this.cuesCount = 0,
+    this.readyToArchive = false,
+  });
+
+  factory EnrichedSetRow.fromJson(Map<String, dynamic> j) => EnrichedSetRow(
+        set: MixSet.fromJson(j['set'] as Map<String, dynamic>),
+        marksCount: (j['marks_count'] as num?)?.toInt() ?? 0,
+        confirmedCount: (j['confirmed_count'] as num?)?.toInt() ?? 0,
+        pendingCount: (j['pending_count'] as num?)?.toInt() ?? 0,
+        needsReviewCount: (j['needs_review_count'] as num?)?.toInt() ?? 0,
+        undownloadedCount: (j['undownloaded_count'] as num?)?.toInt() ?? 0,
+        cuesCount: (j['cues_count'] as num?)?.toInt() ?? 0,
+        readyToArchive: j['ready_to_archive'] == true,
+      );
+
+  String get subtabCategory {
+    final v = set.verdict;
+    if (v == 'ARCHIVED' || v == 'DELETED') return 'archive';
+    if (v == 'INCOMPLETE' || (v == 'LISTENING' && marksCount > 0)) return 'in_progress';
+    if (v == 'LISTENING' && marksCount == 0) return 'unlistened';
+    return 'listened';
+  }
+}
+
+class FolderPreviewItem {
+  final String path;
+  final String relPath;
+  final String filename;
+  final double sizeMb;
+  final bool inFavs;
+  final bool alreadyImported;
+  bool selected;
+
+  FolderPreviewItem({
+    required this.path,
+    required this.relPath,
+    required this.filename,
+    this.sizeMb = 0.0,
+    this.inFavs = false,
+    this.alreadyImported = false,
+    bool? selected,
+  }) : selected = selected ?? !alreadyImported;
+
+  factory FolderPreviewItem.fromJson(Map<String, dynamic> j) => FolderPreviewItem(
+        path: (j['path'] ?? '') as String,
+        relPath: (j['rel_path'] ?? '') as String,
+        filename: (j['filename'] ?? '') as String,
+        sizeMb: (j['size_mb'] as num?)?.toDouble() ?? 0.0,
+        inFavs: j['in_favs'] == true,
+        alreadyImported: j['already_imported'] == true,
+      );
+}
+
+class SetDetailData {
+  final MixSet set;
+  final List<Mark> marks;
+  final List<SetTracklistCue> tracklist;
+
+  const SetDetailData({
+    required this.set,
+    required this.marks,
+    required this.tracklist,
+  });
+}
+
 String encodePrettyJson(Object obj) => const JsonEncoder.withIndent('  ').convert(obj);

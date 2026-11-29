@@ -31,6 +31,72 @@ class EngineClient {
     return list.map((e) => MixSet.fromJson(e as Map<String, dynamic>)).toList();
   }
 
+  Future<List<EnrichedSetRow>> listSetsEnriched() async {
+    final res = await _http.get(_u('/sets/enriched'));
+    _ensureOk(res);
+    final list = jsonDecode(res.body) as List;
+    return list.map((e) => EnrichedSetRow.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<SetDetailData> getSetDetail(String setId) async {
+    final res = await _http.get(_u('/sets/$setId'));
+    _ensureOk(res);
+    final j = jsonDecode(res.body) as Map<String, dynamic>;
+    final s = MixSet.fromJson(j['set'] as Map<String, dynamic>);
+    final mList = <Mark>[];
+    for (final row in ((j['marks_with_candidates'] as List?) ?? const [])) {
+      final r = row as Map<String, dynamic>;
+      final rawCands = (r['candidates'] as List?) ?? const [];
+      final cands = rawCands.map((c) => Candidate.fromJson(c as Map<String, dynamic>)).toList();
+      final rawTrack = r['confirmed_track'];
+      final ct = rawTrack is Map<String, dynamic> ? Track.fromJson(rawTrack) : null;
+      mList.add(
+        Mark.fromJson(
+          r['mark'] as Map<String, dynamic>,
+          setTitle: s.title,
+          cands: cands,
+          confirmedTrack: ct,
+        ),
+      );
+    }
+    final cues = ((j['tracklist'] as List?) ?? const [])
+        .map((c) => SetTracklistCue.fromJson(c as Map<String, dynamic>))
+        .toList();
+    return SetDetailData(set: s, marks: mList, tracklist: cues);
+  }
+
+  Future<Map<String, dynamic>> createSetFromUrl(String url, {String title = ''}) async {
+    final res = await _http.post(
+      _u('/sets/from-url'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'url': url, 'title': title}),
+    );
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<List<FolderPreviewItem>> previewFolder(String folder) async {
+    final res = await _http.post(
+      _u('/scan/preview'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'folder': folder}),
+    );
+    _ensureOk(res);
+    final j = jsonDecode(res.body) as Map<String, dynamic>;
+    final items = (j['items'] as List?) ?? const [];
+    return items.map((it) => FolderPreviewItem.fromJson(it as Map<String, dynamic>)).toList();
+  }
+
+  Future<Map<String, dynamic>> importSelectedFiles(String root, List<String> paths) async {
+    final res = await _http.post(
+      _u('/scan/import'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'root': root, 'paths': paths}),
+    );
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
   Future<MixSet> createSet({
     required String title,
     String artist = '',
@@ -105,9 +171,32 @@ class EngineClient {
     return Mark.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
-  Future<void> resolveMark(String markId) async {
+  Future<Map<String, dynamic>> resolveMark(String markId) async {
     final res = await _http.post(_u('/marks/$markId/resolve'));
     _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> saveSetCut(String markId, {String artist = '', String title = ''}) async {
+    final res = await _http.post(
+      _u('/marks/$markId/save-cut'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'artist': artist, 'title': title}),
+    );
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> exportM3u8() async {
+    final res = await _http.post(_u('/soulseek/m3u8'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> runAiWorker() async {
+    final res = await _http.post(_u('/ai-worker/run'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
   Future<Map<String, dynamic>> extractSetTracklist(String setId) async {
