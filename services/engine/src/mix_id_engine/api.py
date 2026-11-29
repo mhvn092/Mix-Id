@@ -435,11 +435,12 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         s = db.get_set(set_id)
         if not s:
             raise HTTPException(status_code=404, detail="Set not found")
-        marks = db.list_marks(set_id=set_id)
+        marks = sorted(db.list_marks(set_id=set_id), key=lambda m: (m.start_sec, -m.rating))
         enriched = [
             {
                 "mark": m,
                 "candidates": db.list_candidates(m.mark_id),
+                "confirmed_track": db.get_track(m.confirmed_track_id) if m.confirmed_track_id else None,
             }
             for m in marks
         ]
@@ -490,6 +491,7 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 "mark": m,
                 "set_title": set_titles.get(m.set_id, ""),
                 "candidates": db.list_candidates(m.mark_id),
+                "confirmed_track": db.get_track(m.confirmed_track_id) if m.confirmed_track_id else None,
             }
             for m in marks
         ]

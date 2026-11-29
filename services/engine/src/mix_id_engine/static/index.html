@@ -595,6 +595,7 @@
               <div class="set-meta">
                 ${escapeHtml(s.local_rel_path || s.source_url || 'Doc entry (no local file)')}
                 ${r.marks_count ? ` • ${r.confirmed_count}/${r.marks_count} marks done` : ''}
+                ${r.cues_count ? ` • ${r.cues_count} cues` : ''}
                 ${r.ready_to_archive ? ' • <span style="color:#86efac;">Ready for Archive</span>' : ''}
               </div>
             </div>
@@ -611,6 +612,7 @@
         const data = await api(`/sets/${setId}`);
         const s = data.set;
         const marks = data.marks_with_candidates || [];
+        const cues = data.tracklist || [];
         const pendingCount = marks.filter(it => ['PENDING', 'UNIDENTIFIED'].includes(it.mark.status)).length;
         const card = document.getElementById('setDetailCard');
         card.innerHTML = `
@@ -651,12 +653,17 @@
           <div>
             ${marks.map(item => {
               const m = item.mark;
+              const ct = item.confirmed_track;
               const c0 = (item.candidates || [])[0];
+              const trackLabel = ct
+                ? `${ct.canonical_artist} - ${ct.canonical_title}${ct.mix_or_version ? ' (' + ct.mix_or_version + ')' : ''}`
+                : (c0 ? `${c0.artist} - ${c0.title}${c0.mix_name ? ' (' + c0.mix_name + ')' : ''}` : '');
               const isConfirmed = m.status === 'CONFIRMED' || m.status === 'MASHUP_CONFIRMED';
               const isId = m.status === 'UNRELEASED_ID';
               let actionHtml = `<button class="btn sm" onclick="resolveMark('${m.mark_id}')">Identify</button>`;
               if (isConfirmed) {
-                actionHtml = `<span class="badge CONFIRMED">✓ Confirmed</span>`;
+                const dlBadge = ct ? `<span class="badge ${ct.download_state}">${ct.download_state}</span>` : '';
+                actionHtml = `<div class="toolbar" style="gap:6px;">${dlBadge}<span class="badge CONFIRMED">✓ Confirmed</span></div>`;
               } else if (isId) {
                 actionHtml = `<span class="badge UNRELEASED_ID">ID Watchlist</span>`;
               } else if (m.status === 'NEEDS_REVIEW') {
@@ -668,7 +675,7 @@
                     <div>
                       <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
                       <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
-                      ${c0 ? `<span style="color:#d6dce8;"> — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}</span>` : ''}
+                      ${trackLabel ? `<span style="color:#d6dce8;"> — ${escapeHtml(trackLabel)}</span>` : ''}
                     </div>
                     <div class="muted">${m.status}${m.user_note ? ' • ' + escapeHtml(m.user_note) : ''}</div>
                   </div>
@@ -677,6 +684,30 @@
               `;
             }).join('') || '<div class="muted">No timestamps logged yet.</div>'}
           </div>
+
+          ${cues.length ? `
+            <div class="deck-box" style="margin-top:16px;">
+              <div class="deck-label" style="margin-bottom:8px;">Extracted Set Tracklist (${cues.length})</div>
+              ${cues.map(c => {
+                const label = (c.parsed_artist && c.parsed_title)
+                  ? `${c.parsed_artist} - ${c.parsed_title}`
+                  : c.raw_entry;
+                const tsText = c.cue_start_sec !== null && c.cue_start_sec !== undefined ? fmtSec(c.cue_start_sec) : `#${c.cue_index + 1}`;
+                const canConfirm = !!(c.parsed_artist && c.parsed_title && c.parsed_title.toUpperCase() !== 'ID');
+                return `
+                  <div class="mark-row">
+                    <div style="min-width:0;">
+                      <div><b>${escapeHtml(tsText)}</b> — <span style="color:#d6dce8;">${escapeHtml(label)}</span></div>
+                    </div>
+                    ${canConfirm
+                      ? `<button class="btn sm good" onclick="queueCueTrack('${s.set_id}', ${Number(c.cue_start_sec || 0)}, '${escapeJs(tsText)}', '${escapeJs(c.parsed_artist)}', '${escapeJs(c.parsed_title)}')">+ Confirm ★★</button>`
+                      : `<button class="btn sm" onclick="logCueMark('${s.set_id}', ${Number(c.cue_start_sec || 0)}, '${escapeJs(tsText)}', '${escapeJs(c.raw_entry)}')">+ Mark</button>`
+                    }
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
         `;
         if (window.innerWidth <= 1080) {
           card.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -754,6 +785,34 @@
         await loadAll();
         openSet(setId);
       } catch (e) { showError('Log Timestamp', e.message, 'setErrorBox'); }
+    }
+
+    async function queueCueTrack(setId, startSec, tsText, artist, title) {
+      try {
+        const m = await api(`/sets/${setId}/marks`, {
+          method: 'POST',
+          body: JSON.stringify({ start_sec: startSec, raw_label: tsText, rating: 2, user_note: `${artist} - ${title}`, created_device: 'desktop-ui' }),
+        });
+        await api(`/marks/${m.mark_id}/confirm`, {
+          method: 'POST',
+          body: JSON.stringify({ artist, title, mix_name: '', track_kind: 'RELEASED' }),
+        });
+        toast(`Confirmed & queued: ${artist} - ${title}`);
+        await loadAll();
+        openSet(setId);
+      } catch (e) { showError('Queue Cue Track', e.message, 'setErrorBox'); }
+    }
+
+    async function logCueMark(setId, startSec, tsText, rawEntry) {
+      try {
+        await api(`/sets/${setId}/marks`, {
+          method: 'POST',
+          body: JSON.stringify({ start_sec: startSec, raw_label: tsText, rating: 2, user_note: rawEntry, created_device: 'desktop-ui' }),
+        });
+        toast(`Logged cue @ ${tsText}`);
+        await loadAll();
+        openSet(setId);
+      } catch (e) { showError('Log Cue Mark', e.message, 'setErrorBox'); }
     }
 
     async function resolveMark(markId) {

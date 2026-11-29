@@ -197,3 +197,21 @@ def test_extract_tracklist_and_resolve_all(tmp_path: Path, monkeypatch) -> None:
         assert all_body["processed"] == 1
         assert all_body["ai_queued"] == 1
         assert all_body["errors"] == []
+
+        # Zero-mark sets must not show ready_to_archive; confirmed marks expose confirmed_track
+        r_new = client.post("/sets", json={"title": "Empty Set"})
+        assert r_new.status_code == 200
+        new_id = r_new.json()["set_id"]
+        client.patch(f"/sets/{new_id}", json={"verdict": "AMAZING"})
+        enr_by_id = {row["set"]["set_id"]: row for row in client.get("/sets/enriched").json()}
+        assert enr_by_id[new_id]["ready_to_archive"] is False
+
+        r_conf = client.post(
+            f"/marks/{m1.mark_id}/confirm",
+            json={"artist": "Artist A", "title": "Track One", "mix_name": "", "track_kind": "RELEASED"},
+        )
+        assert r_conf.status_code == 200
+        set_detail = client.get(f"/sets/{s.set_id}").json()
+        m1_row = [row for row in set_detail["marks_with_candidates"] if row["mark"]["mark_id"] == m1.mark_id][0]
+        assert m1_row["confirmed_track"]["canonical_artist"] == "Artist A"
+        assert m1_row["confirmed_track"]["canonical_title"] == "Track One"

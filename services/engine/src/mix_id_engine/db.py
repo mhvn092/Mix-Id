@@ -772,6 +772,7 @@ class MixDatabase:
             undl = int(m.get("undownloaded_cnt") or 0)
             ready = (
                 s.verdict in {SetVerdict.KEEP, SetVerdict.AMAZING, SetVerdict.DELETE}
+                and (total > 0 or s.no_download_set)
                 and pending == 0
                 and review == 0
                 and (s.no_download_set or undl == 0)
