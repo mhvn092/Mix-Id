@@ -502,13 +502,21 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             or "dzcdn.net" in url
         )
 
+        def _norm_audio_ctype(raw_ctype: str) -> str:
+            low = raw_ctype.split(";")[0].strip().lower()
+            if "m4p" in low or "m4a" in low:
+                return "audio/mp4"
+            return low or "audio/mp4"
+
         async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
             if not needs_refresh and url:
                 try:
                     resp = await client.get(url)
                     if resp.status_code == 200 and resp.content:
-                        ctype = resp.headers.get("content-type", "audio/mp4")
-                        return Response(content=resp.content, media_type=ctype)
+                        return Response(
+                            content=resp.content,
+                            media_type=_norm_audio_ctype(resp.headers.get("content-type", "")),
+                        )
                 except httpx.HTTPError:
                     pass
 
@@ -519,8 +527,10 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             if resp.status_code != 200 or not resp.content:
                 raise HTTPException(status_code=502, detail="Failed to fetch preview audio")
             db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider)
-            ctype = resp.headers.get("content-type", "audio/mp4")
-            return Response(content=resp.content, media_type=ctype)
+            return Response(
+                content=resp.content,
+                media_type=_norm_audio_ctype(resp.headers.get("content-type", "")),
+            )
 
     # --- Tracks & Soulseek ---
 
