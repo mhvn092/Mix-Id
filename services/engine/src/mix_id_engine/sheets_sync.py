@@ -313,6 +313,13 @@ class GoogleSheetsSync:
         )
         return str(created["id"])
 
+    def download_opus_snippet(self, drive_file_id: str) -> bytes:
+        """Download a cached ~160KB Opus snippet from Google Drive for remote A/B playback."""
+        if not drive_file_id:
+            return b""
+        data = self.drive.files().get_media(fileId=drive_file_id).execute()
+        return bytes(data) if data else b""
+
     def delete_opus_snippet(self, drive_file_id: str) -> None:
         if not drive_file_id:
             return

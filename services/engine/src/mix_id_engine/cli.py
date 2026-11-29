@@ -21,7 +21,7 @@ from mix_id_engine.db import MixDatabase
 from mix_id_engine.gdoc_importer import import_gdoc_body_json
 from mix_id_engine.models import DownloadState, MarkStatus, SetVerdict
 from mix_id_engine.pipeline.ai_worker_stage import run_windows_ai_investigation
-from mix_id_engine.pipeline.runner import resolve_mark_stages_0_to_3
+from mix_id_engine.pipeline.runner import recheck_id_watchlist, resolve_mark_stages_0_to_3
 from mix_id_engine.pipeline.slicer import slice_snippet
 from mix_id_engine.scanner import scan_watch_roots
 from mix_id_engine.sheets_sync import GoogleSheetsSync, load_or_login_google_credentials
@@ -302,5 +302,17 @@ def tracks_cmd(
         for t in rows[:50]:
             table.add_row("*" * t.max_rating or "0", t.download_state.value, t.track_kind.value, t.soulseek_query or f"{t.canonical_artist} - {t.canonical_title}")
         console.print(table)
+    finally:
+        db.close()
+
+
+@app.command("check-ids")
+def check_ids_cmd(limit: int = typer.Option(25, "--limit")) -> None:
+    """Re-probe UNRELEASED_ID marks against cached snippets/files to detect new releases."""
+    cfg = load_config()
+    db = MixDatabase(cfg.db_path)
+    try:
+        res = asyncio.run(recheck_id_watchlist(cfg, db, limit=limit))
+        console.print("[green]ID Watchlist check complete:[/green]", res)
     finally:
         db.close()

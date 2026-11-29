@@ -19,7 +19,7 @@ _RANGE_RE = re.compile(
 )
 _TRAILING_STARS_RE = re.compile(r"(?:\s|\\)*(\*{1,3})\s*$")
 _INLINE_STARS_RE = re.compile(r"(\*{1,3})")
-_TRAILING_LABEL_BRACKET_RE = re.compile(r"\s*\[([A-Z0-9\s/&().\-']+?)\]\s*$")
+_TRAILING_LABEL_BRACKET_RE = re.compile(r"\s*\[([A-Z0-9\s/&().\-']+?)\]?\s*$")
 _ID_RE = re.compile(
     r"(?:^|\s|[-–|/\[(])ID(?=$|\s|[-–|/\])\.])"
     r"|\((?:unr|unreleased|id\s*remix|id\s*edit)\)"
@@ -289,6 +289,8 @@ def _strip_record_label_brackets(text: str) -> str:
 def _split_artist_title_mix(piece: str) -> tuple[str, str, str]:
     piece = _strip_record_label_brackets(piece)
     piece = re.sub(r"^\d+\.\s*", "", piece).strip()
+    if piece.count("(") > piece.count(")"):
+        piece = f"{piece})"
     mix_name = ""
     m_mix = _MIX_PARENS_RE.search(piece)
     if m_mix:

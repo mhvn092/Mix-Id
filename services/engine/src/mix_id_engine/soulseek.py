@@ -90,18 +90,29 @@ def export_m3u8_playlist(tracks: list[Track], out_m3u8: Path, base_dir: Path | N
     return out_m3u8
 
 
-def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, int]:
+def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     """Export QUEUED tracks, execute sldl if available, and record results."""
     dl_dir = Path(cfg.download_dir).expanduser()
     dl_dir.mkdir(parents=True, exist_ok=True)
     csv_path = cfg.resolved_data_dir / "sldl_queue.csv"
     tracks = export_soulseek_csv(db, csv_path)
     if not tracks:
-        return {"queued": 0, "downloaded": 0}
+        return {"queued": 0, "downloaded": 0, "error": ""}
 
     cmd = build_sldl_args(cfg, csv_path, dl_dir)
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return {
+            "queued": len(tracks),
+            "downloaded": 0,
+            "error": (
+                f"Soulseek CLI '{cfg.soulseek.sldl_binary}' is not installed in PATH. "
+                f"Install slsk-batchdl (sldl) or use Export CSV ({csv_path})."
+            ),
+        }
     downloaded_count = 0
+    err_msg = ""
     if proc.returncode == 0:
         # Match downloaded files in dl_dir back to tracks
         audio_files = [p for p in dl_dir.rglob("*") if p.is_file()]
@@ -144,7 +155,9 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, int]:
                     str(match.relative_to(dl_dir)),
                 )
                 downloaded_count += 1
+    else:
+        err_msg = (proc.stderr or proc.stdout or f"sldl exited with code {proc.returncode}").strip()
 
     all_downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
     export_m3u8_playlist(all_downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
-    return {"queued": len(tracks), "downloaded": downloaded_count}
+    return {"queued": len(tracks), "downloaded": downloaded_count, "error": err_msg}

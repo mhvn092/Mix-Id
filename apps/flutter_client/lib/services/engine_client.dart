@@ -71,10 +71,13 @@ class EngineClient {
       final rawCands = (row['candidates'] as List?) ?? const [];
       final cands =
           rawCands.map((c) => Candidate.fromJson(c as Map<String, dynamic>)).toList();
+      final rawTrack = row['confirmed_track'];
+      final ct = rawTrack is Map<String, dynamic> ? Track.fromJson(rawTrack) : null;
       return Mark.fromJson(
         row['mark'] as Map<String, dynamic>,
         setTitle: (row['set_title'] ?? '') as String,
         cands: cands,
+        confirmedTrack: ct,
       );
     }).toList();
   }
@@ -104,6 +107,43 @@ class EngineClient {
 
   Future<void> resolveMark(String markId) async {
     final res = await _http.post(_u('/marks/$markId/resolve'));
+    _ensureOk(res);
+  }
+
+  Future<Map<String, dynamic>> extractSetTracklist(String setId) async {
+    final res = await _http.post(_u('/sets/$setId/extract-tracklist'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> resolveAllForSet(String setId) async {
+    final res = await _http.post(_u('/sets/$setId/resolve-all'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> resliceMark(String markId, {int offsetShiftSec = 20}) async {
+    final res = await _http.post(
+      _u('/marks/$markId/reslice'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'offset_shift_sec': offsetShiftSec}),
+    );
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> checkIdWatchlist() async {
+    final res = await _http.post(_u('/tracks/check-ids'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<void> updateTrackState(String trackId, String downloadState) async {
+    final res = await _http.patch(
+      _u('/tracks/$trackId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'download_state': downloadState}),
+    );
     _ensureOk(res);
   }
 

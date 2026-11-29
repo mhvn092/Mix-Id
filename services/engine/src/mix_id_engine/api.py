@@ -29,14 +29,17 @@ from mix_id_engine.models import (
     utc_now_iso,
 )
 from mix_id_engine.parser import extract_youtube_id
+from mix_id_engine.pipeline.ai_worker_stage import run_windows_ai_investigation
 from mix_id_engine.pipeline.previews import fetch_preview
 from mix_id_engine.pipeline.runner import (
     apply_cues_to_pending_marks,
     ensure_set_tracklist,
+    recheck_id_watchlist,
+    reslice_and_fingerprint_mark,
     resolve_all_pending_for_set,
     resolve_mark_stages_0_to_3,
 )
-from mix_id_engine.pipeline.slicer import slice_snippet
+from mix_id_engine.pipeline.slicer import export_set_rip, slice_snippet
 from mix_id_engine.pipeline.youtube_stage import (
     fetch_youtube_cues_with_status,
     fetch_youtube_metadata_for_url,
@@ -48,7 +51,7 @@ from mix_id_engine.sheets_sync import (
     get_authenticated_email,
     load_or_login_google_credentials,
 )
-from mix_id_engine.soulseek import export_soulseek_csv, run_sldl_batch
+from mix_id_engine.soulseek import export_m3u8_playlist, export_soulseek_csv, run_sldl_batch
 from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
 
 
@@ -95,6 +98,21 @@ class ConfirmMarkRequest(BaseModel):
     mix_name: str = ""
     track_kind: TrackKind = TrackKind.RELEASED
     skip_download: bool = False
+
+
+class ResliceRequest(BaseModel):
+    offset_shift_sec: int = 20
+
+
+class SaveCutRequest(BaseModel):
+    start_sec: int | None = None
+    end_sec: int | None = None
+    artist: str = ""
+    title: str = ""
+
+
+class UpdateTrackRequest(BaseModel):
+    download_state: DownloadState
 
 
 class ClientSecretsRequest(BaseModel):
@@ -580,25 +598,90 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             }
         )
         db.upsert_mark(updated)
+        if m.snippet_drive_id and app_cfg.google.upload_drive_snippets:
+            creds = load_or_login_google_credentials(app_cfg, interactive=False)
+            if creds:
+                try:
+                    GoogleSheetsSync(app_cfg, creds).delete_opus_snippet(m.snippet_drive_id)
+                except Exception:
+                    pass
         return {"mark": updated, "track": db.get_track(track.track_id)}
 
-    @app.get("/marks/{mark_id}/snippet")
-    def get_snippet(mark_id: str, offset_sec: int = 0) -> FileResponse:
+    @app.post("/marks/{mark_id}/reslice")
+    async def reslice_mark(mark_id: str, req: ResliceRequest | None = None) -> dict[str, object]:
+        m = db.get_mark(mark_id)
+        if not m:
+            raise HTTPException(status_code=404, detail="Mark not found")
+        s = db.get_set(m.set_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="Parent set not found")
+        shift = req.offset_shift_sec if req else 20
+        cands, err = await reslice_and_fingerprint_mark(app_cfg, db, s, m, offset_shift_sec=shift)
+        return {"mark": db.get_mark(mark_id), "candidates": cands, "error": err}
+
+    @app.post("/marks/{mark_id}/save-cut")
+    def save_mark_set_cut(mark_id: str, req: SaveCutRequest | None = None) -> dict[str, object]:
+        m = db.get_mark(mark_id)
+        if not m:
+            raise HTTPException(status_code=404, detail="Mark not found")
+        s = db.get_set(m.set_id)
+        df = db.get_device_file(m.set_id)
+        if not s or not df or not Path(df.local_uri).exists():
+            raise HTTPException(status_code=404, detail="Local media file unavailable for set cut")
+
+        cut_start = max(0, req.start_sec if req and req.start_sec is not None else m.start_sec - 15)
+        cut_end = req.end_sec if req and req.end_sec is not None else (m.end_sec or cut_start + 180)
+        if s.duration_sec > 0:
+            cut_end = min(s.duration_sec, cut_end)
+        if cut_end - cut_start < 10:
+            cut_end = cut_start + 30
+
+        artist = (req.artist if req and req.artist else s.artist or s.title).strip()
+        title = (req.title if req and req.title else f"Set Cut @ {m.raw_label or m.start_sec}").strip()
+        safe_stem = "".join(ch if ch.isalnum() or ch in " -_" else "_" for ch in f"{artist} - {title}").strip("_ ")[:100]
+        dl_dir = Path(app_cfg.download_dir).expanduser()
+        out_path = dl_dir / "SetCuts" / f"{safe_stem}_{mark_id[:6]}.mp3"
+        export_set_rip(Path(df.local_uri), cut_start, cut_end, out_path, title=title, artist=artist)
+
+        track = db.upsert_canonical_track(
+            artist=artist,
+            title=title,
+            track_kind=TrackKind.UNRELEASED_ID,
+            rating=m.rating,
+            no_download_set=s.no_download_set,
+        )
+        db.update_track_download_state(track.track_id, DownloadState.SNIPPET_ARCHIVED, str(out_path.relative_to(dl_dir)))
+        updated = m.model_copy(
+            update={"confirmed_track_id": track.track_id, "updated_at": utc_now_iso()}
+        )
+        db.upsert_mark(updated)
+        return {"cut_path": str(out_path), "mark": updated, "track": db.get_track(track.track_id)}
+
+    @app.get("/marks/{mark_id}/snippet", response_model=None)
+    def get_snippet(mark_id: str, offset_sec: int = 0) -> FileResponse | Response:
         m = db.get_mark(mark_id)
         if not m:
             raise HTTPException(status_code=404, detail="Mark not found")
         opus_path = app_cfg.snippets_dir / f"{mark_id}.opus"
         if offset_sec != 0 or not opus_path.exists():
             df = db.get_device_file(m.set_id)
-            if not df or not Path(df.local_uri).exists():
-                raise HTTPException(status_code=404, detail="Snippet and source file unavailable")
-            center = max(0, m.start_sec + offset_sec)
-            slice_snippet(
-                Path(df.local_uri),
-                max(0, center - 10),
-                center + 10,
-                out_opus=opus_path,
-            )
+            if df and Path(df.local_uri).exists():
+                center = max(0, m.start_sec + offset_sec)
+                slice_snippet(
+                    Path(df.local_uri),
+                    max(0, center - 10),
+                    center + 10,
+                    out_opus=opus_path,
+                )
+            elif m.snippet_drive_id:
+                creds = load_or_login_google_credentials(app_cfg, interactive=False)
+                if creds:
+                    data = GoogleSheetsSync(app_cfg, creds).download_opus_snippet(m.snippet_drive_id)
+                    if data:
+                        opus_path.parent.mkdir(parents=True, exist_ok=True)
+                        opus_path.write_bytes(data)
+        if not opus_path.exists():
+            raise HTTPException(status_code=404, detail="Snippet and source file unavailable")
         return FileResponse(path=opus_path, media_type="audio/ogg")
 
     @app.get("/candidates/{candidate_id}/preview")
@@ -651,15 +734,58 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     def list_tracks(download_state: DownloadState | None = None):
         return db.list_tracks(download_state=download_state)
 
+    @app.patch("/tracks/{track_id}")
+    def update_track_state(track_id: str, req: UpdateTrackRequest):
+        t = db.get_track(track_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Track not found")
+        db.update_track_download_state(track_id, req.download_state, t.downloaded_rel_path)
+        return db.get_track(track_id)
+
+    @app.post("/tracks/check-ids")
+    async def check_id_watchlist(limit: int = 25) -> dict[str, object]:
+        return await recheck_id_watchlist(app_cfg, db, limit=limit)
+
+    @app.post("/ai-worker/run")
+    async def run_ai_worker_endpoint(limit: int = 10) -> dict[str, object]:
+        if not app_cfg.ai_worker.enabled:
+            raise HTTPException(
+                status_code=400,
+                detail="Windows AI Worker is disabled. Enable it in Settings (Ollama + SearXNG).",
+            )
+        queued = db.list_marks(status=MarkStatus.AI_QUEUED)[:limit]
+        resolved = 0
+        for mark in queued:
+            mix = db.get_set(mark.set_id)
+            if not mix:
+                continue
+            status, cands = await run_windows_ai_investigation(app_cfg, mix, mark)
+            for c in cands:
+                db.add_candidate(c)
+            db.upsert_mark(mark.model_copy(update={"status": status, "updated_at": utc_now_iso()}))
+            if status == MarkStatus.NEEDS_REVIEW:
+                resolved += 1
+        return {"processed": len(queued), "resolved_to_review": resolved}
+
     @app.post("/soulseek/export")
     def export_soulseek() -> dict[str, object]:
         out_csv = app_cfg.resolved_data_dir / "sldl_queue.csv"
         tracks = export_soulseek_csv(db, out_csv)
         return {"exported": len(tracks), "csv_path": str(out_csv)}
 
+    @app.post("/soulseek/m3u8")
+    def export_m3u8_endpoint() -> dict[str, object]:
+        dl_dir = Path(app_cfg.download_dir).expanduser()
+        downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
+        out_path = export_m3u8_playlist(downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
+        return {"exported": len(downloaded), "m3u8_path": str(out_path)}
+
     @app.post("/soulseek/run")
-    def run_soulseek() -> dict[str, int]:
-        return run_sldl_batch(app_cfg, db)
+    def run_soulseek() -> dict[str, object]:
+        res = run_sldl_batch(app_cfg, db)
+        if res.get("error"):
+            raise HTTPException(status_code=400, detail=str(res["error"]))
+        return res
 
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:
@@ -685,6 +811,22 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         if not creds:
             raise HTTPException(status_code=401, detail="Not signed into Google OAuth")
         syncer = GoogleSheetsSync(app_cfg, creds)
-        return syncer.sync_all(db)
+        uploaded_snippets = 0
+        if app_cfg.google.upload_drive_snippets:
+            for st in (MarkStatus.NEEDS_REVIEW, MarkStatus.AI_QUEUED):
+                for m in db.list_marks(status=st):
+                    opus_path = app_cfg.snippets_dir / f"{m.mark_id}.opus"
+                    if not m.snippet_drive_id and opus_path.exists():
+                        try:
+                            fid = syncer.upload_opus_snippet(opus_path, m.mark_id)
+                            db.upsert_mark(
+                                m.model_copy(update={"snippet_drive_id": fid, "updated_at": utc_now_iso()})
+                            )
+                            uploaded_snippets += 1
+                        except Exception:
+                            pass
+        res = syncer.sync_all(db)
+        res["uploaded_snippets"] = uploaded_snippets
+        return res
 
     return app

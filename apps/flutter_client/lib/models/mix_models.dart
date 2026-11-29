@@ -238,6 +238,7 @@ class Mark {
   final String updatedAt;
   final String setTitle;
   final List<Candidate> candidates;
+  final Track? confirmedTrack;
 
   const Mark({
     required this.markId,
@@ -255,6 +256,7 @@ class Mark {
     required this.updatedAt,
     this.setTitle = '',
     this.candidates = const [],
+    this.confirmedTrack,
   });
 
   static const headers = [
@@ -263,7 +265,12 @@ class Mark {
     'created_device', 'created_at', 'updated_at',
   ];
 
-  factory Mark.fromJson(Map<String, dynamic> j, {String setTitle = '', List<Candidate> cands = const []}) =>
+  factory Mark.fromJson(
+    Map<String, dynamic> j, {
+    String setTitle = '',
+    List<Candidate> cands = const [],
+    Track? confirmedTrack,
+  }) =>
       Mark(
         markId: (j['mark_id'] ?? '') as String,
         setId: (j['set_id'] ?? '') as String,
@@ -280,6 +287,7 @@ class Mark {
         updatedAt: (j['updated_at'] ?? utcNowIso()) as String,
         setTitle: setTitle,
         candidates: cands,
+        confirmedTrack: confirmedTrack,
       );
 
   factory Mark.fromSheetRow(List<Object?> row) {

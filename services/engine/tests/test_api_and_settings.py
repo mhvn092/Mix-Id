@@ -215,3 +215,24 @@ def test_extract_tracklist_and_resolve_all(tmp_path: Path, monkeypatch) -> None:
         m1_row = [row for row in set_detail["marks_with_candidates"] if row["mark"]["mark_id"] == m1.mark_id][0]
         assert m1_row["confirmed_track"]["canonical_artist"] == "Artist A"
         assert m1_row["confirmed_track"]["canonical_title"] == "Track One"
+
+        # New endpoints: track download state update, M3U8 export, missing sldl guard, AI worker guard, ID check, reslice
+        tid = m1_row["confirmed_track"]["track_id"]
+        r_upd = client.patch(f"/tracks/{tid}", json={"download_state": "DOWNLOADED"})
+        assert r_upd.status_code == 200
+        assert r_upd.json()["download_state"] == "DOWNLOADED"
+
+        r_m3u8 = client.post("/soulseek/m3u8")
+        assert r_m3u8.status_code == 200
+        assert r_m3u8.json()["exported"] >= 1
+
+        r_ai = client.post("/ai-worker/run")
+        assert r_ai.status_code == 400
+
+        r_ids = client.post("/tracks/check-ids")
+        assert r_ids.status_code == 200
+        assert "checked" in r_ids.json()
+
+        r_reslice = client.post(f"/marks/{m1.mark_id}/reslice", json={"offset_shift_sec": 20})
+        assert r_reslice.status_code == 200
+        assert "No local" in r_reslice.json()["error"]

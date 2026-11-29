@@ -265,3 +265,136 @@ async def resolve_all_pending_for_set(cfg: AppConfig, db: MixDatabase, mix: MixS
         "ai_queued": ai_queued,
         "errors": errors,
     }
+
+
+async def _fp_matches_to_candidates(
+    mark_id: str,
+    win_label: str,
+    fp_matches: list[object],
+    start_rank: int = 1,
+) -> list[Candidate]:
+    created: list[Candidate] = []
+    for idx, fp in enumerate(fp_matches, start=start_rank):
+        prev = await fetch_preview(fp.artist, fp.title)  # type: ignore[attr-defined]
+        created.append(
+            Candidate(
+                mark_id=mark_id,
+                rank=idx,
+                confidence=fp.confidence,  # type: ignore[attr-defined]
+                stage_source=fp.stage_source,  # type: ignore[attr-defined]
+                raw_credit=f"{fp.artist} - {fp.title}",  # type: ignore[attr-defined]
+                artist=fp.artist,  # type: ignore[attr-defined]
+                title=fp.title,  # type: ignore[attr-defined]
+                preview_url=prev.preview_url,
+                preview_provider=prev.provider,
+                external_url=fp.external_url or prev.external_url,  # type: ignore[attr-defined]
+                evidence_text=f"{win_label}: {fp.evidence_text}",  # type: ignore[attr-defined]
+            )
+        )
+    return created
+
+
+async def reslice_and_fingerprint_mark(
+    cfg: AppConfig, db: MixDatabase, mix: MixSet, mark: Mark, offset_shift_sec: int = 20
+) -> tuple[list[Candidate], str]:
+    """Slice a shifted window from the local set file and re-run Stage 3 fingerprinting."""
+    df = db.get_device_file(mix.set_id)
+    if not df or not Path(df.local_uri).exists():
+        return [], "No local audio/video file linked for re-slicing."
+    center = max(0, mark.start_sec + offset_shift_sec)
+    if mix.duration_sec > 0:
+        center = min(max(0, mix.duration_sec - 10), center)
+    opus_out = cfg.snippets_dir / f"{mark.mark_id}.opus"
+    wav_out = cfg.snippets_dir / f"{mark.mark_id}_reslice.wav"
+    slice_snippet(
+        Path(df.local_uri),
+        max(0, center - 10),
+        center + 10,
+        out_opus=opus_out,
+        out_wav=wav_out,
+    )
+    fp_matches = await fingerprint_audio_slice(cfg, wav_out)
+    wav_out.unlink(missing_ok=True)
+    if not fp_matches:
+        return [], f"No fingerprint match found in shifted window around {center}s."
+
+    existing_count = len(db.list_candidates(mark.mark_id))
+    cands = await _fp_matches_to_candidates(
+        mark.mark_id, f"reslice({offset_shift_sec:+d}s)", fp_matches, start_rank=existing_count + 1
+    )
+    for cand in cands:
+        db.add_candidate(cand)
+    db.upsert_mark(
+        mark.model_copy(update={"status": MarkStatus.NEEDS_REVIEW, "updated_at": utc_now_iso()})
+    )
+    return cands, ""
+
+
+async def recheck_id_watchlist(
+    cfg: AppConfig, db: MixDatabase, limit: int = 25
+) -> dict[str, object]:
+    """Re-probe UNRELEASED_ID marks & WATCHLIST_ID tracks via cached snippets/local files."""
+    import subprocess
+
+    id_marks = db.list_marks(status=MarkStatus.UNRELEASED_ID)[:limit]
+    checked = 0
+    newly_identified = 0
+    errors: list[str] = []
+
+    for mark in id_marks:
+        mix = db.get_set(mark.set_id)
+        if not mix:
+            continue
+        wav_out = cfg.snippets_dir / f"{mark.mark_id}_idcheck.wav"
+        opus_cached = cfg.snippets_dir / f"{mark.mark_id}.opus"
+        df = db.get_device_file(mix.set_id)
+        try:
+            if df and Path(df.local_uri).exists():
+                slice_snippet(
+                    Path(df.local_uri),
+                    max(0, mark.start_sec - 10),
+                    mark.start_sec + 10,
+                    out_wav=wav_out,
+                )
+            elif opus_cached.exists():
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", str(opus_cached), "-ar", "44100", "-ac", "2", str(wav_out)],
+                    capture_output=True,
+                    check=True,
+                )
+            else:
+                continue
+
+            checked += 1
+            fp_matches = await fingerprint_audio_slice(cfg, wav_out)
+            if mark.confirmed_track_id:
+                db.conn.execute(
+                    "UPDATE tracks SET last_id_check_at = ? WHERE track_id = ?",
+                    (utc_now_iso(), mark.confirmed_track_id),
+                )
+                db.conn.commit()
+            if fp_matches:
+                cands = await _fp_matches_to_candidates(
+                    mark.mark_id,
+                    "watchlist_recheck",
+                    fp_matches,
+                    start_rank=len(db.list_candidates(mark.mark_id)) + 1,
+                )
+                for cand in cands:
+                    db.add_candidate(cand)
+                db.upsert_mark(
+                    mark.model_copy(
+                        update={"status": MarkStatus.NEEDS_REVIEW, "updated_at": utc_now_iso()}
+                    )
+                )
+                newly_identified += 1
+        except Exception as exc:
+            errors.append(f"{mark.raw_label or mark.start_sec}: {exc}")
+        finally:
+            wav_out.unlink(missing_ok=True)
+
+    return {
+        "checked": checked,
+        "newly_identified": newly_identified,
+        "errors": errors,
+    }

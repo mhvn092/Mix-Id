@@ -67,7 +67,51 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
         widget.ctrl.marks.where((m) => m.setId == widget.setItem.setId).toList();
 
     return Scaffold(
-      appBar: AppBar(title: Text(widget.setItem.title)),
+      appBar: AppBar(
+        title: Text(widget.setItem.title),
+        actions: [
+          if (widget.ctrl.engineOnline)
+            IconButton(
+              tooltip: 'Extract Tracklist Cues',
+              icon: const Icon(Icons.playlist_add_check),
+              onPressed: () async {
+                final res = await widget.ctrl.engine.extractSetTracklist(widget.setItem.setId);
+                await widget.ctrl.refreshFromEngine();
+                if (context.mounted) {
+                  final err = (res['youtube_error'] ?? '').toString();
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        (res['cues_found'] ?? 0) > 0
+                            ? 'Extracted ${res['cues_found']} cues'
+                            : (err.isNotEmpty ? err : 'No online cues found'),
+                      ),
+                    ),
+                  );
+                }
+                if (mounted) setState(() {});
+              },
+            ),
+          if (widget.ctrl.engineOnline &&
+              setMarks.any((m) => m.status == 'PENDING' || m.status == 'UNIDENTIFIED'))
+            IconButton(
+              tooltip: 'Identify All Pending',
+              icon: const Icon(Icons.auto_awesome),
+              onPressed: () async {
+                final res = await widget.ctrl.engine.resolveAllForSet(widget.setItem.setId);
+                await widget.ctrl.refreshFromEngine();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Identified ${res['needs_review'] ?? 0} tracks'),
+                    ),
+                  );
+                }
+                if (mounted) setState(() {});
+              },
+            ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(
@@ -133,16 +177,19 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
               itemCount: setMarks.length,
               itemBuilder: (ctx, i) {
                 final m = setMarks[i];
+                final ct = m.confirmedTrack;
                 final c0 = m.candidates.isNotEmpty ? m.candidates.first : null;
+                final trackLabel = ct != null
+                    ? '${ct.canonicalArtist} - ${ct.canonicalTitle}'
+                    : (c0 != null ? '${c0.artist} - ${c0.title}' : '');
+                final baseTs = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
                 return ListTile(
                   leading: Text(
                     m.rating == 0 ? 'OK' : '★' * m.rating,
                     style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
                   ),
                   title: Text(
-                    c0 != null
-                        ? '${m.rawLabel} — ${c0.artist} - ${c0.title}'
-                        : (m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec)),
+                    trackLabel.isNotEmpty ? '$baseTs — $trackLabel' : baseTs,
                   ),
                   subtitle: Text('${m.status} ${m.userNote}'.trim()),
                   trailing: widget.ctrl.engineOnline &&

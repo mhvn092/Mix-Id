@@ -307,8 +307,12 @@
           <option value="NEEDS_REVIEW">Needs Review</option>
           <option value="PENDING">Pending ID</option>
           <option value="AI_QUEUED">Windows AI Queue</option>
+          <option value="UNIDENTIFIED">Unidentified</option>
+          <option value="UNRELEASED_ID">ID Watchlist</option>
+          <option value="CONFIRMED">Confirmed</option>
         </select>
         <button class="btn" onclick="loadVerifyMarks()">Refresh</button>
+        <button class="btn" onclick="runAiWorker()">Run Windows AI</button>
       </div>
       <div id="verifyList"></div>
     </section>
@@ -321,9 +325,14 @@
           <option value="QUEUED">Queued (** &amp; ***)</option>
           <option value="WATCHLIST_ID">ID Watchlist</option>
           <option value="DOWNLOADED">Downloaded</option>
+          <option value="SNIPPET_ARCHIVED">Set Cuts Archived</option>
+          <option value="NOT_QUEUED">Not Queued (* / OK)</option>
+          <option value="SKIPPED">Skipped</option>
           <option value="">All Tracks</option>
         </select>
+        <button class="btn" onclick="checkIdWatchlist()">Check ID Releases</button>
         <button class="btn" onclick="exportSldl()">Export CSV</button>
+        <button class="btn" onclick="exportM3u8()">Export .m3u8</button>
         <button class="btn primary" onclick="runSldl()">Run Soulseek (sldl)</button>
       </div>
       <div class="card" id="tracksList"></div>
@@ -709,7 +718,8 @@
             </div>
           ` : ''}
         `;
-        if (window.innerWidth <= 1080) {
+        card.scrollTop = 0;
+        if (window.innerWidth <= 1080 || card.getBoundingClientRect().top < 0) {
           card.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
       } catch (e) { showError('Load Set', e.message); }
@@ -922,6 +932,11 @@
         document.getElementById('verifyList').innerHTML = rows.slice(0, 60).map(row => {
           const m = row.mark;
           const cands = row.candidates || [];
+          const c0 = cands[0];
+          const ct = row.confirmed_track;
+          const preArtist = ct ? ct.canonical_artist : (c0 ? c0.artist : '');
+          const preTitle = ct ? ct.canonical_title : (c0 ? c0.title : '');
+          const preMix = ct ? ct.mix_or_version : (c0 ? c0.mix_name : '');
           return `
             <div class="card" id="verify-${m.mark_id}" style="margin-bottom:14px;">
               <div class="toolbar" style="margin-bottom:10px;">
@@ -929,7 +944,11 @@
                 <b>${escapeHtml(row.set_title)}</b>
                 <span class="badge">${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</span>
                 <span class="badge ${m.status}">${m.status}</span>
-                <button class="btn sm" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue Windows AI</button>
+                <div class="toolbar" style="margin-left:auto;">
+                  <button class="btn sm" onclick="resliceMark('${m.mark_id}')">Re-slice +20s</button>
+                  <button class="btn sm" onclick="saveSetCut('${m.mark_id}', '${escapeJs(preArtist || row.set_title)}', '${escapeJs(preTitle || m.raw_label)}')">Save Set Cut</button>
+                  <button class="btn sm" onclick="queueAi('${m.mark_id}')">Queue Windows AI</button>
+                </div>
               </div>
               <div class="grid-2">
                 <div class="deck-box">
@@ -946,23 +965,95 @@
                 <div class="deck-box">
                   <div class="deck-label" style="margin-bottom:6px;">Deck B • Candidate Studio Preview</div>
                   ${cands.length ? cands.map(c => `
-                    <div style="margin-bottom:8px;">
-                      <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
+                    <div style="margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);">
+                      <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b>${c.mix_name ? ` (${escapeHtml(c.mix_name)})` : ''} <span class="badge">${c.track_kind}</span></div>
                       <div class="muted">${escapeHtml(c.stage_source)} • ${escapeHtml(c.evidence_text)}</div>
                       ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
                       <div class="toolbar" style="margin-top:8px;">
                         <button class="btn sm good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
+                        ${(c.mashup_parts && c.mashup_parts.length > 1) ? `<button class="btn sm" onclick="confirmMashupParts('${m.mark_id}', ${escapeHtml(JSON.stringify(c.mashup_parts))})">Split Mashup (${c.mashup_parts.length})</button>` : ''}
                         <button class="btn sm warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
                         <a class="btn sm" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
                       </div>
                     </div>
-                  `).join('') : '<div class="muted">No candidates yet.</div>'}
+                  `).join('') : '<div class="muted" style="margin-bottom:8px;">No candidates yet. Try Re-slice +20s or enter manually below:</div>'}
+                  <div class="toolbar" style="margin-top:6px;">
+                    <input id="manA-${m.mark_id}" value="${escapeHtml(preArtist)}" placeholder="Artist" style="flex:1;min-width:110px;" />
+                    <input id="manT-${m.mark_id}" value="${escapeHtml(preTitle)}" placeholder="Title" style="flex:1;min-width:110px;" />
+                    <input id="manM-${m.mark_id}" value="${escapeHtml(preMix)}" placeholder="Mix / Remix" style="width:110px;" />
+                    <select id="manK-${m.mark_id}" style="width:125px;">
+                      <option value="RELEASED">RELEASED</option>
+                      <option value="BOOTLEG_VIP">BOOTLEG_VIP</option>
+                      <option value="MASHUP">MASHUP</option>
+                      <option value="UNRELEASED_ID">UNRELEASED_ID</option>
+                    </select>
+                    <button class="btn sm primary" onclick="confirmManual('${m.mark_id}')">Save Manual</button>
+                  </div>
                 </div>
               </div>
             </div>
           `;
         }).join('') || '<div class="card muted">Queue empty for this status.</div>';
       } catch (e) { showError('Load Verifier Failed', e.message); }
+    }
+
+    async function confirmManual(markId) {
+      const artist = document.getElementById('manA-' + markId).value.trim();
+      const title = document.getElementById('manT-' + markId).value.trim();
+      const mixName = document.getElementById('manM-' + markId).value.trim();
+      const trackKind = document.getElementById('manK-' + markId).value;
+      if (!title && !artist) return showError('Manual Confirm', 'Enter at least Artist or Title.');
+      await confirmCand(markId, artist || 'Unknown', title || artist, mixName, trackKind);
+    }
+
+    async function confirmMashupParts(markId, parts) {
+      try {
+        for (const p of parts) {
+          await api(`/marks/${markId}/confirm`, {
+            method: 'POST',
+            body: JSON.stringify({
+              artist: p.artist || 'Unknown',
+              title: p.title || 'Track',
+              mix_name: p.mix_name || '',
+              track_kind: 'RELEASED',
+            }),
+          });
+        }
+        toast(`Queued ${parts.length} mashup tracks & confirmed!`);
+        await loadVerifyMarks();
+        await loadAll();
+      } catch (e) { showError('Mashup Split Failed', e.message); }
+    }
+
+    async function resliceMark(markId) {
+      toast('Re-slicing +20s & running Stage 3 Shazam...');
+      try {
+        const res = await api(`/marks/${markId}/reslice`, { method: 'POST', body: JSON.stringify({ offset_shift_sec: 20 }) });
+        if (res.error) showError('Re-slice +20s', res.error);
+        else toast(`Re-slice found ${res.candidates.length} candidate(s)!`);
+        await loadVerifyMarks();
+        await loadAll();
+      } catch (e) { showError('Re-slice Failed', e.message); }
+    }
+
+    async function saveSetCut(markId, artist, title) {
+      toast('Cutting 320k MP3 with fade-in/out...');
+      try {
+        const res = await api(`/marks/${markId}/save-cut`, { method: 'POST', body: JSON.stringify({ artist, title }) });
+        toast(`Saved Set Cut: ${res.cut_path}`);
+        await loadVerifyMarks();
+        await loadAll();
+      } catch (e) { showError('Save Set Cut Failed', e.message); }
+    }
+
+    async function runAiWorker() {
+      toast('Running Windows Ollama + SearXNG worker...');
+      try {
+        const res = await api('/ai-worker/run', { method: 'POST' });
+        toast(`AI Worker processed ${res.processed}, resolved ${res.resolved_to_review}.`);
+        await loadVerifyMarks();
+        await loadAll();
+      } catch (e) { showError('Windows AI Worker', e.message); }
     }
 
     async function confirmCand(markId, artist, title, mixName, trackKind) {
@@ -994,19 +1085,46 @@
 
     // --- Tracks & Soulseek ---
     async function loadTracks() {
-      const st = document.getElementById('trackFilter').value;
-      const tracks = await api(st ? `/tracks?download_state=${encodeURIComponent(st)}` : '/tracks');
-      document.getElementById('tracksList').innerHTML = tracks.map(t => `
-        <div class="mark-row">
-          <div>
-            <span class="stars">${t.max_rating ? '★'.repeat(t.max_rating) : 'OK'}</span>
-            <b>${escapeHtml(t.canonical_artist)} - ${escapeHtml(t.canonical_title)}</b>
-            ${t.mix_or_version ? `(${escapeHtml(t.mix_or_version)})` : ''}
-            <div class="muted">${escapeHtml(t.soulseek_query || t.track_kind)}</div>
+      try {
+        const st = document.getElementById('trackFilter').value;
+        const tracks = await api(st ? `/tracks?download_state=${encodeURIComponent(st)}` : '/tracks');
+        document.getElementById('tracksList').innerHTML = tracks.map(t => `
+          <div class="mark-row">
+            <div style="min-width:0;">
+              <span class="stars">${t.max_rating ? '★'.repeat(t.max_rating) : 'OK'}</span>
+              <b>${escapeHtml(t.canonical_artist)} - ${escapeHtml(t.canonical_title)}</b>
+              ${t.mix_or_version ? `(${escapeHtml(t.mix_or_version)})` : ''}
+              <div class="muted">${escapeHtml(t.soulseek_query || t.track_kind)}${t.downloaded_rel_path ? ' • File: ' + escapeHtml(t.downloaded_rel_path) : ''}</div>
+            </div>
+            <div class="toolbar" style="gap:6px;">
+              <span class="badge ${t.download_state}">${t.download_state}</span>
+              ${t.download_state !== 'DOWNLOADED' ? `<button class="btn sm good" onclick="updateTrackState('${t.track_id}','DOWNLOADED')">✓ Downloaded</button>` : ''}
+              ${t.download_state === 'QUEUED' ? `<button class="btn sm" onclick="updateTrackState('${t.track_id}','SKIPPED')">Skip</button>` : ''}
+              ${t.download_state !== 'QUEUED' && t.download_state !== 'WATCHLIST_ID' ? `<button class="btn sm" onclick="updateTrackState('${t.track_id}','QUEUED')">Queue</button>` : ''}
+            </div>
           </div>
-          <span class="badge ${t.download_state}">${t.download_state}</span>
-        </div>
-      `).join('') || '<div class="muted">No tracks in this filter.</div>';
+        `).join('') || '<div class="muted">No tracks in this filter.</div>';
+      } catch (e) { showError('Load Tracks Failed', e.message); }
+    }
+
+    async function updateTrackState(trackId, state) {
+      try {
+        await api(`/tracks/${trackId}`, { method: 'PATCH', body: JSON.stringify({ download_state: state }) });
+        toast(`Track marked ${state}`);
+        await loadTracks();
+        await loadAll();
+      } catch (e) { showError('Update Track Failed', e.message); }
+    }
+
+    async function checkIdWatchlist() {
+      toast('Re-probing UNRELEASED_ID snippets for new releases...');
+      try {
+        const res = await api('/tracks/check-ids', { method: 'POST' });
+        if (res.errors && res.errors.length) showError('ID Watchlist Check', res.errors.join(' | '));
+        else toast(`Checked ${res.checked} ID(s): ${res.newly_identified} newly identified!`);
+        await loadTracks();
+        await loadAll();
+      } catch (e) { showError('ID Check Failed', e.message); }
     }
 
     async function exportSldl() {
@@ -1014,6 +1132,13 @@
         const res = await api('/soulseek/export', { method: 'POST' });
         toast(`Exported ${res.exported} tracks to ${res.csv_path}`);
       } catch (e) { showError('Soulseek Export Failed', e.message); }
+    }
+
+    async function exportM3u8() {
+      try {
+        const res = await api('/soulseek/m3u8', { method: 'POST' });
+        toast(`Exported ${res.exported} downloaded tracks to ${res.m3u8_path}`);
+      } catch (e) { showError('Export M3U8 Failed', e.message); }
     }
 
     async function runSldl() {
@@ -1041,10 +1166,12 @@
     async function uploadClientSecret(ev) {
       const file = ev.target.files[0];
       if (!file) return;
-      const text = await file.text();
-      await api('/auth/google/client-secrets', { method: 'POST', body: JSON.stringify({ json_content: text }) });
-      toast('Saved Desktop OAuth client_secret.json!');
-      loadAuthStatus();
+      try {
+        const text = await file.text();
+        await api('/auth/google/client-secrets', { method: 'POST', body: JSON.stringify({ json_content: text }) });
+        toast('Saved Desktop OAuth client_secret.json!');
+        await loadAuthStatus();
+      } catch (e) { showError('Client Secret Upload Failed', e.message); }
     }
 
     async function googleLogin() {
