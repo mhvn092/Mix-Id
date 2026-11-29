@@ -10,7 +10,6 @@ class MobileSheetsAuthService {
   static const scopes = <String>[
     sheets.SheetsApi.spreadsheetsScope,
     drive.DriveApi.driveFileScope,
-    'https://www.googleapis.com/auth/youtube.readonly',
   ];
 
   final GoogleSignIn _googleSignIn = GoogleSignIn(scopes: scopes);

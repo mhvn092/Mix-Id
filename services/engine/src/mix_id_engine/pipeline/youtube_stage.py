@@ -9,7 +9,6 @@ from yt_dlp import YoutubeDL
 from mix_id_engine.config import AppConfig
 from mix_id_engine.models import SetTracklistCue
 from mix_id_engine.parser import classify_and_parse_credit, ts_to_seconds
-from mix_id_engine.sheets_sync import load_or_login_google_credentials
 
 _TS_LINE_RE = re.compile(
     r"^\s*(?:\d{1,3}[\).]\s*)?(?:\[)?((?:\d{1,2}:)?\d{1,2}:\d{2})(?:\])?\s*[-–—:]?\s*(.+)$"
@@ -107,16 +106,15 @@ def resolve_cues_with_transition_window(
 
 
 def fetch_youtube_cues(cfg: AppConfig, set_id: str, youtube_id: str, source_url: str) -> list[SetTracklistCue]:
-    """Primary: YouTube Data API v3 (VPN-proof). Fallback: yt-dlp with optional browser cookies."""
-    # 1. Try YouTube Data API v3 first
-    if cfg.youtube.use_data_api and youtube_id:
-        creds = load_or_login_google_credentials(cfg, interactive=False)
-        yt = None
-        if creds:
-            yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
-        elif cfg.google.youtube_api_key:
-            yt = build("youtube", "v3", developerKey=cfg.google.youtube_api_key, cache_discovery=False)
-
+    """Primary: YouTube Data API v3 (if API key configured). Fallback: yt-dlp with optional cookies."""
+    # 1. Try YouTube Data API v3 first when an API key is configured
+    if cfg.youtube.use_data_api and youtube_id and cfg.google.youtube_api_key:
+        yt = build(
+            "youtube",
+            "v3",
+            developerKey=cfg.google.youtube_api_key,
+            cache_discovery=False,
+        )
         if yt is not None:
             try:
                 vid_resp = yt.videos().list(part="snippet", id=youtube_id).execute()
