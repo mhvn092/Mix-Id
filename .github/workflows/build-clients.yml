@@ -1,0 +1,77 @@
+name: Build Mix-ID Clients (Android APK, Linux, Windows EXE)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/flutter_client/**'
+      - '.github/workflows/build-clients.yml'
+  workflow_dispatch:
+
+jobs:
+  android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+      - name: Build Android APK
+        working-directory: apps/flutter_client
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mix-id-android-apk
+          path: apps/flutter_client/build/app/outputs/flutter-apk/app-release.apk
+
+  linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+      - name: Build Linux executable
+        working-directory: apps/flutter_client
+        run: |
+          flutter pub get
+          flutter build linux --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mix-id-linux-x64
+          path: apps/flutter_client/build/linux/x64/release/bundle/
+
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: 'stable'
+          cache: true
+      - name: Build Windows EXE
+        working-directory: apps/flutter_client
+        run: |
+          flutter pub get
+          flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mix-id-windows-x64
+          path: apps/flutter_client/build/windows/x64/runner/Release/
