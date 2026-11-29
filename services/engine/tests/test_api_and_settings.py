@@ -124,3 +124,76 @@ def test_safe_delete_guard_returns_409_via_api(tmp_path: Path) -> None:
         r_arch = client.patch(f"/sets/{s.set_id}", json={"verdict": "ARCHIVED"})
         assert r_arch.status_code == 200
         assert r_arch.json()["set"]["verdict"] == "ARCHIVED"
+
+
+def test_extract_tracklist_and_resolve_all(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from mix_id_engine.models import PreviewProvider, SetTracklistCue
+    from mix_id_engine.pipeline import runner as runner_mod
+
+    cfg = AppConfig(
+        project_root=tmp_path,
+        data_dir=str(tmp_path / "data"),
+        watch_roots=[str(tmp_path / "Mixes")],
+    )
+    db = MixDatabase(cfg.db_path)
+    s = MixSet(
+        title="Bulk Cue Test Mix",
+        source_url="https://www.youtube.com/watch?v=bulk123",
+        youtube_id="bulk123",
+    )
+    db.upsert_set(s)
+    m1 = Mark(set_id=s.set_id, start_sec=120, raw_label="02:00", rating=2)
+    m2 = Mark(set_id=s.set_id, start_sec=300, raw_label="05:00", rating=3)
+    m_unmatched = Mark(set_id=s.set_id, start_sec=900, raw_label="15:00", rating=1)
+    db.upsert_mark(m1)
+    db.upsert_mark(m2)
+    db.upsert_mark(m_unmatched)
+    db.close()
+
+    def fake_yt(cfg_, set_id, yt_id, src_url):
+        return [
+            SetTracklistCue(
+                set_id=set_id,
+                cue_index=0,
+                cue_start_sec=115,
+                cue_end_sec=295,
+                raw_entry="Artist A - Track One",
+                parsed_artist="Artist A",
+                parsed_title="Track One",
+            ),
+            SetTracklistCue(
+                set_id=set_id,
+                cue_index=1,
+                cue_start_sec=295,
+                cue_end_sec=360,
+                raw_entry="Artist B - Track Two",
+                parsed_artist="Artist B",
+                parsed_title="Track Two",
+            ),
+        ], "youtube warning"
+
+    async def fake_preview(*args, **kwargs):
+        return SimpleNamespace(preview_url="", provider=PreviewProvider.NONE, external_url="")
+
+    monkeypatch.setattr(runner_mod, "fetch_youtube_cues_with_status", fake_yt)
+    monkeypatch.setattr(runner_mod, "fetch_preview", fake_preview)
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        # Extracting once saves cues and automatically matches pending marks within transition window
+        r_ext = client.post(f"/sets/{s.set_id}/extract-tracklist")
+        assert r_ext.status_code == 200
+        body = r_ext.json()
+        assert body["cues_found"] == 2
+        assert body["marks_matched"] == 2
+        assert body["youtube_error"] == "youtube warning"
+
+        # Remaining unmatched pending mark is processed by resolve-all -> AI_QUEUED (no local file)
+        r_all = client.post(f"/sets/{s.set_id}/resolve-all")
+        assert r_all.status_code == 200
+        all_body = r_all.json()
+        assert all_body["processed"] == 1
+        assert all_body["ai_queued"] == 1
+        assert all_body["errors"] == []

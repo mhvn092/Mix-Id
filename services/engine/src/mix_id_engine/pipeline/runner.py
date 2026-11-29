@@ -10,6 +10,7 @@ from mix_id_engine.models import (
     Mark,
     MarkStatus,
     MixSet,
+    SetTracklistCue,
     StageSource,
     TracklistStatus,
     utc_now_iso,
@@ -26,7 +27,13 @@ from mix_id_engine.pipeline.youtube_stage import (
 
 
 async def resolve_mark_stages_0_to_3(
-    cfg: AppConfig, db: MixDatabase, mix: MixSet, mark: Mark
+    cfg: AppConfig,
+    db: MixDatabase,
+    mix: MixSet,
+    mark: Mark,
+    *,
+    allow_remote_tracklist: bool = True,
+    allow_shazam: bool = True,
 ) -> list[Candidate]:
     """Run Stages 0-3 (Local Probe -> YouTube API/yt-dlp -> Set DBs -> FFmpeg+Shazam/AcoustID)."""
     found: list[Candidate] = []
@@ -34,7 +41,7 @@ async def resolve_mark_stages_0_to_3(
     # Stage 0 / cached cues
     cues = db.get_set_tracklist(mix.set_id)
 
-    if not cues and mix.tracklist_status != TracklistStatus.NOT_FOUND:
+    if allow_remote_tracklist and not cues and mix.tracklist_status != TracklistStatus.NOT_FOUND:
         yt_net_err = False
         # Stage 1: Origin YouTube API / yt-dlp
         if mix.youtube_id or mix.source_url:
@@ -104,7 +111,7 @@ async def resolve_mark_stages_0_to_3(
 
     # Stage 3: Physical ±10s Audio Slicing + Shazam / AcoustID
     df = db.get_device_file(mix.set_id)
-    if (not found or all(c.track_kind.value == "UNRELEASED_ID" for c in found)) and df:
+    if allow_shazam and (not found or all(c.track_kind.value == "UNRELEASED_ID" for c in found)) and df:
         media_path = Path(df.local_uri)
         if media_path.exists():
             windows = compute_probe_windows(mark.start_sec, mix.duration_sec)
@@ -147,9 +154,114 @@ async def resolve_mark_stages_0_to_3(
 
     if found:
         new_status = MarkStatus.NEEDS_REVIEW
+    elif not allow_shazam:
+        return []
     else:
         # Stage 4 handoff: queue asynchronously for the Windows Ollama + SearXNG worker
         new_status = MarkStatus.AI_QUEUED
 
     db.upsert_mark(mark.model_copy(update={"status": new_status, "updated_at": utc_now_iso()}))
     return found
+
+
+async def ensure_set_tracklist(
+    cfg: AppConfig, db: MixDatabase, mix: MixSet, *, force: bool = False
+) -> tuple[list[SetTracklistCue], str]:
+    """Fetch and cache full tracklist cues for a set once (YouTube -> mixes.wiki -> setlist.fm)."""
+    cues = db.get_set_tracklist(mix.set_id)
+    if cues and not force:
+        return cues, ""
+    if not force and mix.tracklist_status == TracklistStatus.NOT_FOUND:
+        return [], ""
+
+    errors: list[str] = []
+    if mix.youtube_id or mix.source_url:
+        cues, yt_err = await asyncio.to_thread(
+            fetch_youtube_cues_with_status, cfg, mix.set_id, mix.youtube_id, mix.source_url
+        )
+        if yt_err:
+            errors.append(str(yt_err) if isinstance(yt_err, str) else "YouTube lookup failed")
+
+    if not cues:
+        try:
+            cues = await search_mixes_wiki(mix.set_id, mix.title)
+        except Exception as exc:
+            errors.append(f"mixes.wiki error: {exc}")
+        if not cues and mix.artist:
+            try:
+                cues = await search_setlist_fm(cfg, mix.set_id, mix.artist)
+            except Exception as exc:
+                errors.append(f"setlist.fm error: {exc}")
+
+    if cues:
+        db.replace_set_tracklist(mix.set_id, cues)
+        tl_status = TracklistStatus.COMPLETE if len(cues) >= 5 else TracklistStatus.PARTIAL
+        db.upsert_set(mix.model_copy(update={"tracklist_status": tl_status, "updated_at": utc_now_iso()}))
+        return cues, "; ".join(errors)
+
+    if not errors:
+        db.upsert_set(
+            mix.model_copy(update={"tracklist_status": TracklistStatus.NOT_FOUND, "updated_at": utc_now_iso()})
+        )
+    return [], "; ".join(errors)
+
+
+async def apply_cues_to_pending_marks(cfg: AppConfig, db: MixDatabase, mix: MixSet) -> int:
+    """Match all PENDING/UNIDENTIFIED marks on a set against its cached tracklist cues."""
+    if not db.get_set_tracklist(mix.set_id):
+        return 0
+    matched = 0
+    for m in db.list_marks(set_id=mix.set_id):
+        if m.status.value not in ("PENDING", "UNIDENTIFIED"):
+            continue
+        cands = await resolve_mark_stages_0_to_3(
+            cfg, db, mix, m, allow_remote_tracklist=False, allow_shazam=False
+        )
+        if cands:
+            matched += 1
+    return matched
+
+
+async def resolve_all_pending_for_set(cfg: AppConfig, db: MixDatabase, mix: MixSet) -> dict[str, object]:
+    """Fetch tracklist once for the set, then resolve all PENDING/UNIDENTIFIED marks."""
+    errors: list[str] = []
+    cues, cue_err = await ensure_set_tracklist(cfg, db, mix, force=False)
+    if cue_err and not cues:
+        errors.append(cue_err)
+
+    refreshed_mix = db.get_set(mix.set_id) or mix
+    pending = [
+        m
+        for m in db.list_marks(set_id=mix.set_id)
+        if m.status.value in ("PENDING", "UNIDENTIFIED")
+    ]
+    needs_review = 0
+    ai_queued = 0
+    processed = 0
+
+    for m in pending:
+        processed += 1
+        try:
+            await resolve_mark_stages_0_to_3(
+                cfg,
+                db,
+                refreshed_mix,
+                m,
+                allow_remote_tracklist=False,
+                allow_shazam=True,
+            )
+            updated = db.get_mark(m.mark_id)
+            if updated and updated.status == MarkStatus.NEEDS_REVIEW:
+                needs_review += 1
+            elif updated and updated.status == MarkStatus.AI_QUEUED:
+                ai_queued += 1
+        except Exception as exc:
+            errors.append(f"{m.raw_label or m.start_sec}: {exc}")
+
+    return {
+        "cues_found": len(cues),
+        "processed": processed,
+        "needs_review": needs_review,
+        "ai_queued": ai_queued,
+        "errors": errors,
+    }

@@ -159,9 +159,9 @@ def fetch_youtube_metadata_for_url(
 
 def fetch_youtube_cues_with_status(
     cfg: AppConfig, set_id: str, youtube_id: str, source_url: str
-) -> tuple[list[SetTracklistCue], bool]:
-    """Return (cues, had_network_error). Primary: YouTube Data API v3. Fallback: yt-dlp."""
-    had_network_error = False
+) -> tuple[list[SetTracklistCue], str]:
+    """Return (cues, error_detail). Primary: YouTube Data API v3. Fallback: yt-dlp."""
+    errors: list[str] = []
 
     # 1. Try YouTube Data API v3 first when an API key is configured (works over googleapis.com)
     if cfg.youtube.use_data_api and youtube_id and cfg.google.youtube_api_key:
@@ -188,14 +188,14 @@ def fetch_youtube_cues_with_status(
                 )
                 cues = _parse_api_comment_threads(set_id, comm_resp, source_url)
                 if cues:
-                    return cues, False
-                return [], False
-            except Exception:
-                had_network_error = True
+                    return cues, ""
+                return [], ""
+            except Exception as exc:
+                errors.append(f"YouTube Data API error: {exc}")
 
     # 2. Fallback to yt-dlp metadata/comments
     if not source_url:
-        return [], had_network_error
+        return [], "; ".join(errors)
     ydl_opts: dict[str, object] = {
         "quiet": True,
         "no_warnings": True,
@@ -217,11 +217,13 @@ def fetch_youtube_cues_with_status(
     try:
         with YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(source_url, download=False)
-    except Exception:
-        return [], True
+    except Exception as exc:
+        errors.append(f"yt-dlp error: {exc}")
+        return [], "; ".join(errors)
 
     if not isinstance(info, dict):
-        return [], True
+        errors.append("yt-dlp returned empty metadata")
+        return [], "; ".join(errors)
 
     # Check native chapters first
     chapters = info.get("chapters") or []
@@ -247,12 +249,12 @@ def fetch_youtube_cues_with_status(
                 )
             )
         if cues:
-            return cues, False
+            return cues, ""
 
     # Check description
     desc_cues = parse_tracklist_text_block(set_id, str(info.get("description") or ""), source_url)
     if len(desc_cues) >= 2:
-        return desc_cues, False
+        return desc_cues, ""
 
     # Check comments
     best_score = 0.0
@@ -266,8 +268,8 @@ def fetch_youtube_cues_with_status(
             best_score = score
             best_text = text
     if best_text:
-        return parse_tracklist_text_block(set_id, best_text, source_url), False
-    return [], False
+        return parse_tracklist_text_block(set_id, best_text, source_url), ""
+    return [], "; ".join(errors)
 
 
 def fetch_youtube_cues(cfg: AppConfig, set_id: str, youtube_id: str, source_url: str) -> list[SetTracklistCue]:

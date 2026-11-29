@@ -30,8 +30,12 @@ from mix_id_engine.models import (
 )
 from mix_id_engine.parser import extract_youtube_id
 from mix_id_engine.pipeline.previews import fetch_preview
-from mix_id_engine.pipeline.runner import resolve_mark_stages_0_to_3
-from mix_id_engine.pipeline.scrapers_stage import search_mixes_wiki, search_setlist_fm
+from mix_id_engine.pipeline.runner import (
+    apply_cues_to_pending_marks,
+    ensure_set_tracklist,
+    resolve_all_pending_for_set,
+    resolve_mark_stages_0_to_3,
+)
 from mix_id_engine.pipeline.slicer import slice_snippet
 from mix_id_engine.pipeline.youtube_stage import (
     fetch_youtube_cues_with_status,
@@ -401,16 +405,8 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         s = db.get_set(set_id)
         if not s:
             raise HTTPException(status_code=404, detail="Set not found")
-        cues, yt_err = await asyncio.to_thread(
-            fetch_youtube_cues_with_status, app_cfg, s.set_id, s.youtube_id, s.source_url
-        )
-        source_used = s.source_url
-        if not cues:
-            cues = await search_mixes_wiki(s.set_id, s.title)
-            if not cues and s.artist:
-                cues = await search_setlist_fm(app_cfg, s.set_id, s.artist)
-            if cues:
-                source_used = cues[0].source_url
+        cues, yt_err = await ensure_set_tracklist(app_cfg, db, s, force=True)
+        source_used = cues[0].source_url if cues and cues[0].source_url else s.source_url
         if cues:
             db.replace_set_tracklist(s.set_id, cues)
             db.upsert_set(
@@ -422,9 +418,14 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                     }
                 )
             )
+        marks_matched = (
+            await apply_cues_to_pending_marks(app_cfg, db, db.get_set(s.set_id) or s) if cues else 0
+        )
         return {
             "cues_found": len(cues),
-            "youtube_network_error": yt_err,
+            "marks_matched": marks_matched,
+            "youtube_error": yt_err if isinstance(yt_err, str) else "",
+            "youtube_network_error": bool(yt_err),
             "has_youtube_api_key": bool(app_cfg.google.youtube_api_key),
             "tracklist": cues,
         }
@@ -509,6 +510,14 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         db.upsert_mark(m)
         return m
 
+    @app.post("/sets/{set_id}/resolve-all")
+    async def resolve_all_for_set(set_id: str) -> dict[str, object]:
+        s = db.get_set(set_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="Set not found")
+        summary = await resolve_all_pending_for_set(app_cfg, db, s)
+        return {"set": db.get_set(set_id), **summary}
+
     @app.post("/marks/{mark_id}/resolve")
     async def resolve_mark(mark_id: str) -> dict[str, object]:
         m = db.get_mark(mark_id)
@@ -517,8 +526,13 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         s = db.get_set(m.set_id)
         if not s:
             raise HTTPException(status_code=404, detail="Parent set not found")
-        cands = await resolve_mark_stages_0_to_3(app_cfg, db, s, m)
-        return {"mark": db.get_mark(mark_id), "candidates": cands}
+        err = ""
+        cands = []
+        try:
+            cands = await resolve_mark_stages_0_to_3(app_cfg, db, s, m)
+        except Exception as exc:
+            err = str(exc)
+        return {"mark": db.get_mark(mark_id), "candidates": cands, "error": err}
 
     @app.post("/marks/{mark_id}/queue-ai")
     def queue_mark_for_ai(mark_id: str) -> Mark:

@@ -222,6 +222,15 @@
       width: min(720px, 100%); max-height: 86vh; display: flex; flex-direction: column; padding: 18px;
     }
     .modal-body { overflow-y: auto; flex: 1; margin: 12px 0; }
+    .error-banner {
+      background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.48);
+      color: #fecaca; border-radius: 10px; padding: 10px 14px; margin-bottom: 14px;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      font-size: 13px; line-height: 1.4;
+    }
+    .toast.err {
+      border-color: rgba(239, 68, 68, 0.7) !important; background: #261318 !important; color: #fecaca !important;
+    }
     .hidden { display: none !important; }
     .toast {
       position: fixed; bottom: 18px; right: 18px; background: var(--surface-3);
@@ -448,12 +457,44 @@
     let activeSetId = null;
     let previewItems = [];
 
-    function toast(msg) {
+    function toast(msg, isError = false) {
       const el = document.getElementById('toast');
       el.textContent = msg;
+      el.classList.toggle('err', !!isError);
       el.classList.remove('hidden');
       clearTimeout(el._t);
-      el._t = setTimeout(() => el.classList.add('hidden'), 4500);
+      el._t = setTimeout(() => el.classList.add('hidden'), isError ? 6500 : 4500);
+    }
+
+    function ensureGlobalErrorBanner() {
+      let el = document.getElementById('globalErrorBanner');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'globalErrorBanner';
+        el.className = 'error-banner hidden';
+        const main = document.querySelector('main');
+        if (main) main.prepend(el);
+      }
+      return el;
+    }
+
+    function showError(context, msg, containerId = 'globalErrorBanner') {
+      const target = containerId === 'globalErrorBanner'
+        ? ensureGlobalErrorBanner()
+        : (document.getElementById(containerId) || ensureGlobalErrorBanner());
+      if (target) {
+        target.innerHTML = `
+          <div><b>${escapeHtml(context)}:</b> ${escapeHtml(msg)}</div>
+          <button class="btn sm" onclick="clearError('${escapeJs(target.id)}')">Dismiss</button>
+        `;
+        target.classList.remove('hidden');
+      }
+      toast(`${context}: ${msg}`, true);
+    }
+
+    function clearError(containerId = 'globalErrorBanner') {
+      const el = document.getElementById(containerId);
+      if (el) el.classList.add('hidden');
     }
 
     async function api(path, opts = {}) {
@@ -564,89 +605,132 @@
     }
 
     async function openSet(setId) {
-      activeSetId = setId;
-      renderSets();
-      const data = await api(`/sets/${setId}`);
-      const s = data.set;
-      const card = document.getElementById('setDetailCard');
-      card.innerHTML = `
-        <div class="toolbar" style="margin-bottom:10px;">
-          <div style="margin-right:auto;min-width:0;">
-            <h3 style="margin:0;font-size:16px;">${escapeHtml(s.title)}</h3>
-            <div class="muted">${escapeHtml(s.local_rel_path || s.source_url || 'No local file')} • ${(data.tracklist || []).length} cue(s)</div>
+      try {
+        activeSetId = setId;
+        renderSets();
+        const data = await api(`/sets/${setId}`);
+        const s = data.set;
+        const marks = data.marks_with_candidates || [];
+        const pendingCount = marks.filter(it => ['PENDING', 'UNIDENTIFIED'].includes(it.mark.status)).length;
+        const card = document.getElementById('setDetailCard');
+        card.innerHTML = `
+          <div class="toolbar" style="margin-bottom:10px;">
+            <div style="margin-right:auto;min-width:0;">
+              <h3 style="margin:0;font-size:16px;">${escapeHtml(s.title)}</h3>
+              <div class="muted">${escapeHtml(s.local_rel_path || s.source_url || 'No local file')} • ${(data.tracklist || []).length} cue(s)</div>
+            </div>
+            <span class="badge ${s.verdict}">${s.verdict}</span>
           </div>
-          <span class="badge ${s.verdict}">${s.verdict}</span>
-        </div>
 
-        <div class="toolbar" style="margin-bottom:12px;">
-          <button class="btn sm good" onclick="setVerdict('${s.set_id}','AMAZING')">Amazing -> Favs</button>
-          <button class="btn sm" onclick="setVerdict('${s.set_id}','KEEP')">Keep</button>
-          <button class="btn sm warn" onclick="setVerdict('${s.set_id}','INCOMPLETE')">Incomplete</button>
-          <button class="btn sm" onclick="setVerdict('${s.set_id}','ARCHIVED')">Archive Set</button>
-          <button class="btn sm danger" onclick="setVerdict('${s.set_id}','DELETE',true)">Delete (Safe Trash)</button>
-          ${s.source_url || s.youtube_id ? `<button class="btn sm" onclick="extractTracklist('${s.set_id}')">Extract YT / DB Cues</button>` : ''}
-        </div>
-
-        <div class="deck-box" style="margin-bottom:14px;">
-          <div class="deck-label" style="margin-bottom:8px;">Quick Timestamp Logger</div>
-          <div class="toolbar">
-            <input id="newTs" placeholder="MM:SS or H:MM:SS" style="width:140px;" />
-            <input id="newNote" placeholder="Optional note" style="flex:1;" />
+          <div class="toolbar" style="margin-bottom:12px;">
+            <button class="btn sm good" onclick="setVerdict('${s.set_id}','AMAZING')">Amazing -> Favs</button>
+            <button class="btn sm" onclick="setVerdict('${s.set_id}','KEEP')">Keep</button>
+            <button class="btn sm warn" onclick="setVerdict('${s.set_id}','INCOMPLETE')">Incomplete</button>
+            <button class="btn sm" onclick="setVerdict('${s.set_id}','ARCHIVED')">Archive Set</button>
+            <button class="btn sm danger" onclick="setVerdict('${s.set_id}','DELETE',true)">Delete (Safe Trash)</button>
+            ${s.source_url || s.youtube_id ? `<button class="btn sm" onclick="extractTracklist('${s.set_id}')">Extract YT / DB Cues</button>` : ''}
+            ${pendingCount > 0 ? `<button class="btn sm primary" id="btnIdentifyAll" onclick="resolveAllSetMarks('${s.set_id}')">Identify All (${pendingCount})</button>` : ''}
           </div>
-          <div class="toolbar" style="margin-top:8px;">
-            <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',0)">OK</button>
-            <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',1)">★</button>
-            <button class="btn sm primary" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',2)">★★</button>
-            <button class="btn sm warn" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',3)">★★★</button>
-          </div>
-        </div>
 
-        <div>
-          ${(data.marks_with_candidates || []).map(item => {
-            const m = item.mark;
-            const c0 = (item.candidates || [])[0];
-            const isConfirmed = m.status === 'CONFIRMED' || m.status === 'MASHUP_CONFIRMED';
-            const isId = m.status === 'UNRELEASED_ID';
-            let actionHtml = `<button class="btn sm" onclick="resolveMark('${m.mark_id}')">Identify</button>`;
-            if (isConfirmed) {
-              actionHtml = `<span class="badge CONFIRMED">✓ Confirmed</span>`;
-            } else if (isId) {
-              actionHtml = `<span class="badge UNRELEASED_ID">ID Watchlist</span>`;
-            } else if (m.status === 'NEEDS_REVIEW') {
-              actionHtml = `<button class="btn sm primary" onclick="jumpToVerify('${m.mark_id}')">Verify A/B</button>`;
-            }
-            return `
-              <div class="mark-row">
-                <div style="min-width:0;">
-                  <div>
-                    <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
-                    <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
-                    ${c0 ? `<span style="color:#d6dce8;"> — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}</span>` : ''}
+          <div id="setErrorBox" class="error-banner hidden" style="margin-bottom:12px;"></div>
+
+          <div class="deck-box" style="margin-bottom:14px;">
+            <div class="deck-label" style="margin-bottom:8px;">Quick Timestamp Logger</div>
+            <div class="toolbar">
+              <input id="newTs" placeholder="MM:SS or H:MM:SS" style="width:140px;" />
+              <input id="newNote" placeholder="Optional note" style="flex:1;" />
+            </div>
+            <div class="toolbar" style="margin-top:8px;">
+              <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',0)">OK</button>
+              <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',1)">★</button>
+              <button class="btn sm primary" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',2)">★★</button>
+              <button class="btn sm warn" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',3)">★★★</button>
+            </div>
+          </div>
+
+          <div>
+            ${marks.map(item => {
+              const m = item.mark;
+              const c0 = (item.candidates || [])[0];
+              const isConfirmed = m.status === 'CONFIRMED' || m.status === 'MASHUP_CONFIRMED';
+              const isId = m.status === 'UNRELEASED_ID';
+              let actionHtml = `<button class="btn sm" onclick="resolveMark('${m.mark_id}')">Identify</button>`;
+              if (isConfirmed) {
+                actionHtml = `<span class="badge CONFIRMED">✓ Confirmed</span>`;
+              } else if (isId) {
+                actionHtml = `<span class="badge UNRELEASED_ID">ID Watchlist</span>`;
+              } else if (m.status === 'NEEDS_REVIEW') {
+                actionHtml = `<button class="btn sm primary" onclick="jumpToVerify('${m.mark_id}')">Verify A/B</button>`;
+              }
+              return `
+                <div class="mark-row">
+                  <div style="min-width:0;">
+                    <div>
+                      <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+                      <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
+                      ${c0 ? `<span style="color:#d6dce8;"> — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}</span>` : ''}
+                    </div>
+                    <div class="muted">${m.status}${m.user_note ? ' • ' + escapeHtml(m.user_note) : ''}</div>
                   </div>
-                  <div class="muted">${m.status}${m.user_note ? ' • ' + escapeHtml(m.user_note) : ''}</div>
+                  ${actionHtml}
                 </div>
-                ${actionHtml}
-              </div>
-            `;
-          }).join('') || '<div class="muted">No timestamps logged yet.</div>'}
-        </div>
-      `;
-      if (window.innerWidth <= 1080) {
-        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+              `;
+            }).join('') || '<div class="muted">No timestamps logged yet.</div>'}
+          </div>
+        `;
+        if (window.innerWidth <= 1080) {
+          card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      } catch (e) { showError('Load Set', e.message); }
     }
 
     async function extractTracklist(setId) {
-      toast('Checking YouTube comments / mixes.wiki...');
-      const res = await api(`/sets/${setId}/extract-tracklist`, { method: 'POST' });
-      if (res.cues_found > 0) {
-        toast(`Extracted ${res.cues_found} tracklist cue(s)!`);
-      } else if (res.youtube_network_error && !res.has_youtube_api_key) {
-        toast('YouTube.com timed out under VPN — add a free YouTube Data API v3 key in Settings!');
-      } else {
-        toast('No online tracklist found; use Identify on marks to fingerprint audio.');
+      clearError('setErrorBox');
+      clearError();
+      toast('Checking YouTube comments / mixes.wiki / setlist.fm...');
+      try {
+        const res = await api(`/sets/${setId}/extract-tracklist`, { method: 'POST' });
+        await loadAll();
+        await openSet(setId);
+        if (res.cues_found > 0) {
+          const extra = res.marks_matched ? ` & matched ${res.marks_matched} mark(s)` : '';
+          toast(`Extracted ${res.cues_found} tracklist cue(s)${extra}!`);
+        } else if (res.youtube_error || (res.youtube_network_error && !res.has_youtube_api_key)) {
+          const hint = !res.has_youtube_api_key
+            ? ' (YouTube Data API v3 key not set in Settings — using Shazam via Identify All still works for local files.)'
+            : '';
+          showError('Tracklist Extract Failed', `${res.youtube_error || 'YouTube.com timed out under VPN'}${hint}`, 'setErrorBox');
+        } else {
+          showError('No Online Tracklist Found', 'No cues found on YouTube, mixes.wiki, or setlist.fm. Use Identify All to fingerprint local audio.', 'setErrorBox');
+        }
+      } catch (e) {
+        showError('Tracklist Extract Failed', e.message, 'setErrorBox');
       }
-      openSet(setId);
+    }
+
+    async function resolveAllSetMarks(setId) {
+      clearError('setErrorBox');
+      clearError();
+      const btn = document.getElementById('btnIdentifyAll');
+      if (btn) { btn.disabled = true; btn.textContent = 'Identifying...'; }
+      toast('Fetching tracklist once & identifying all pending marks...');
+      try {
+        const res = await api(`/sets/${setId}/resolve-all`, { method: 'POST' });
+        await loadAll();
+        await openSet(setId);
+        if (res.errors && res.errors.length) {
+          showError(
+            `Identify All (${res.needs_review} found, ${res.ai_queued} queued)`,
+            res.errors.join(' | '),
+            'setErrorBox'
+          );
+        } else {
+          toast(`Identify All done: ${res.needs_review} ready for A/B review, ${res.ai_queued} queued for AI.`);
+        }
+      } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Identify All'; }
+        showError('Identify All Failed', e.message, 'setErrorBox');
+      }
     }
 
     function jumpToVerify(markId) {
@@ -659,23 +743,33 @@
     }
 
     async function quickMark(setId, rating) {
-      const tsStr = document.getElementById('newTs').value || '0:00';
-      const note = document.getElementById('newNote').value || '';
-      await api(`/sets/${setId}/marks`, {
-        method: 'POST',
-        body: JSON.stringify({ start_sec: parseTs(tsStr), raw_label: tsStr, rating, user_note: note, created_device: 'desktop-ui' }),
-      });
-      toast('Timestamp logged!');
-      await loadAll();
-      openSet(setId);
+      try {
+        const tsStr = document.getElementById('newTs').value || '0:00';
+        const note = document.getElementById('newNote').value || '';
+        await api(`/sets/${setId}/marks`, {
+          method: 'POST',
+          body: JSON.stringify({ start_sec: parseTs(tsStr), raw_label: tsStr, rating, user_note: note, created_device: 'desktop-ui' }),
+        });
+        toast('Timestamp logged!');
+        await loadAll();
+        openSet(setId);
+      } catch (e) { showError('Log Timestamp', e.message, 'setErrorBox'); }
     }
 
     async function resolveMark(markId) {
+      clearError('setErrorBox');
+      clearError();
       toast('Running Stages 0-3 identification...');
-      const res = await api(`/marks/${markId}/resolve`, { method: 'POST' });
-      toast(`Status: ${res.mark.status} (${res.candidates.length} candidate(s))`);
-      await loadAll();
-      if (activeSetId) openSet(activeSetId);
+      try {
+        const res = await api(`/marks/${markId}/resolve`, { method: 'POST' });
+        await loadAll();
+        if (activeSetId) await openSet(activeSetId);
+        if (res.error) {
+          showError('Identify Failed', res.error, activeSetId ? 'setErrorBox' : 'globalErrorBanner');
+        } else {
+          toast(`Status: ${res.mark.status} (${res.candidates.length} candidate(s))`);
+        }
+      } catch (e) { showError('Identify Failed', e.message, activeSetId ? 'setErrorBox' : 'globalErrorBanner'); }
     }
 
     async function setVerdict(setId, verdict, trashFile = false) {
@@ -737,12 +831,14 @@
       document.querySelectorAll('.imp-chk').forEach(chk => {
         if (chk.checked) paths.push(previewItems[Number(chk.dataset.idx)].path);
       });
-      if (!paths.length) return toast('No files selected.');
+      if (!paths.length) return toast('No files selected.', true);
       toast(`Importing ${paths.length} selected file(s)...`);
-      const res = await api('/scan/import', { method: 'POST', body: JSON.stringify({ root: folder, paths }) });
-      toast(`Imported: ${res.created_sets} new, ${res.linked_existing} linked.`);
-      closeModal('folderModal');
-      loadAll();
+      try {
+        const res = await api('/scan/import', { method: 'POST', body: JSON.stringify({ root: folder, paths }) });
+        toast(`Imported: ${res.created_sets} new, ${res.linked_existing} linked.`);
+        closeModal('folderModal');
+        await loadAll();
+      } catch (e) { showError('Folder Import Failed', e.message); }
     }
 
     async function submitUrlSet() {
@@ -750,76 +846,84 @@
       const title = document.getElementById('urlTitleInput').value.trim();
       if (!url) return;
       toast('Adding set & extracting cues...');
-      const res = await api('/sets/from-url', { method: 'POST', body: JSON.stringify({ url, title }) });
-      closeModal('urlModal');
-      await loadAll();
-      openSet(res.set.set_id);
-      toast(res.cues_found ? `Added with ${res.cues_found} tracklist cues!` : 'Added set!');
+      try {
+        const res = await api('/sets/from-url', { method: 'POST', body: JSON.stringify({ url, title }) });
+        closeModal('urlModal');
+        await loadAll();
+        await openSet(res.set.set_id);
+        toast(res.cues_found ? `Added with ${res.cues_found} tracklist cues!` : 'Added set!');
+      } catch (e) { showError('Add URL Failed', e.message); }
     }
 
     // --- A/B Verifier ---
     async function loadVerifyMarks() {
-      const st = document.getElementById('verifyFilter').value;
-      const rows = await api(`/marks?status=${encodeURIComponent(st)}`);
-      document.getElementById('verifyList').innerHTML = rows.slice(0, 60).map(row => {
-        const m = row.mark;
-        const cands = row.candidates || [];
-        return `
-          <div class="card" id="verify-${m.mark_id}" style="margin-bottom:14px;">
-            <div class="toolbar" style="margin-bottom:10px;">
-              <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
-              <b>${escapeHtml(row.set_title)}</b>
-              <span class="badge">${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</span>
-              <span class="badge ${m.status}">${m.status}</span>
-              <button class="btn sm" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue Windows AI</button>
-            </div>
-            <div class="grid-2">
-              <div class="deck-box">
-                <div class="toolbar">
-                  <span class="deck-label">Deck A • In Mix (±10s)</span>
-                  <div style="margin-left:auto;" class="toolbar">
-                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', -15)">-15s</button>
-                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 0)">0s</button>
-                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 15)">+15s</button>
-                  </div>
-                </div>
-                <audio id="deckA-${m.mark_id}" controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
+      try {
+        const st = document.getElementById('verifyFilter').value;
+        const rows = await api(`/marks?status=${encodeURIComponent(st)}`);
+        document.getElementById('verifyList').innerHTML = rows.slice(0, 60).map(row => {
+          const m = row.mark;
+          const cands = row.candidates || [];
+          return `
+            <div class="card" id="verify-${m.mark_id}" style="margin-bottom:14px;">
+              <div class="toolbar" style="margin-bottom:10px;">
+                <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+                <b>${escapeHtml(row.set_title)}</b>
+                <span class="badge">${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</span>
+                <span class="badge ${m.status}">${m.status}</span>
+                <button class="btn sm" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue Windows AI</button>
               </div>
-              <div class="deck-box">
-                <div class="deck-label" style="margin-bottom:6px;">Deck B • Candidate Studio Preview</div>
-                ${cands.length ? cands.map(c => `
-                  <div style="margin-bottom:8px;">
-                    <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
-                    <div class="muted">${escapeHtml(c.stage_source)} • ${escapeHtml(c.evidence_text)}</div>
-                    ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
-                    <div class="toolbar" style="margin-top:8px;">
-                      <button class="btn sm good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
-                      <button class="btn sm warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
-                      <a class="btn sm" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
+              <div class="grid-2">
+                <div class="deck-box">
+                  <div class="toolbar">
+                    <span class="deck-label">Deck A • In Mix (±10s)</span>
+                    <div style="margin-left:auto;" class="toolbar">
+                      <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', -15)">-15s</button>
+                      <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 0)">0s</button>
+                      <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 15)">+15s</button>
                     </div>
                   </div>
-                `).join('') : '<div class="muted">No candidates yet.</div>'}
+                  <audio id="deckA-${m.mark_id}" controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
+                </div>
+                <div class="deck-box">
+                  <div class="deck-label" style="margin-bottom:6px;">Deck B • Candidate Studio Preview</div>
+                  ${cands.length ? cands.map(c => `
+                    <div style="margin-bottom:8px;">
+                      <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
+                      <div class="muted">${escapeHtml(c.stage_source)} • ${escapeHtml(c.evidence_text)}</div>
+                      ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
+                      <div class="toolbar" style="margin-top:8px;">
+                        <button class="btn sm good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
+                        <button class="btn sm warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
+                        <a class="btn sm" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
+                      </div>
+                    </div>
+                  `).join('') : '<div class="muted">No candidates yet.</div>'}
+                </div>
               </div>
             </div>
-          </div>
-        `;
-      }).join('') || '<div class="card muted">Queue empty for this status.</div>';
+          `;
+        }).join('') || '<div class="card muted">Queue empty for this status.</div>';
+      } catch (e) { showError('Load Verifier Failed', e.message); }
     }
 
     async function confirmCand(markId, artist, title, mixName, trackKind) {
-      await api(`/marks/${markId}/confirm`, {
-        method: 'POST',
-        body: JSON.stringify({ artist, title, mix_name: mixName, track_kind: trackKind }),
-      });
-      toast('Confirmed!');
-      loadVerifyMarks();
-      loadAll();
+      try {
+        await api(`/marks/${markId}/confirm`, {
+          method: 'POST',
+          body: JSON.stringify({ artist, title, mix_name: mixName, track_kind: trackKind }),
+        });
+        toast('Confirmed!');
+        await loadVerifyMarks();
+        await loadAll();
+      } catch (e) { showError('Confirm Failed', e.message); }
     }
 
     async function queueAi(markId) {
-      await api(`/marks/${markId}/queue-ai`, { method: 'POST' });
-      toast('Queued for Windows AI worker.');
-      loadVerifyMarks();
+      try {
+        await api(`/marks/${markId}/queue-ai`, { method: 'POST' });
+        toast('Queued for Windows AI worker.');
+        await loadVerifyMarks();
+      } catch (e) { showError('Queue AI Failed', e.message); }
     }
 
     function nudgeDeckA(markId, offsetSec) {
@@ -847,15 +951,19 @@
     }
 
     async function exportSldl() {
-      const res = await api('/soulseek/export', { method: 'POST' });
-      toast(`Exported ${res.exported} tracks to ${res.csv_path}`);
+      try {
+        const res = await api('/soulseek/export', { method: 'POST' });
+        toast(`Exported ${res.exported} tracks to ${res.csv_path}`);
+      } catch (e) { showError('Soulseek Export Failed', e.message); }
     }
 
     async function runSldl() {
       toast('Running sldl batch...');
-      const res = await api('/soulseek/run', { method: 'POST' });
-      toast(`Soulseek done: ${res.downloaded}/${res.queued} downloaded.`);
-      loadTracks();
+      try {
+        const res = await api('/soulseek/run', { method: 'POST' });
+        toast(`Soulseek done: ${res.downloaded}/${res.queued} downloaded.`);
+        await loadTracks();
+      } catch (e) { showError('Soulseek Batch Failed', e.message); }
     }
 
     // --- Settings & Google OAuth ---
@@ -934,28 +1042,30 @@
     }
 
     async function saveSettings() {
-      const roots = document.getElementById('setWatchRoots').value.split(',').map(s => s.trim()).filter(Boolean);
-      await api('/settings', {
-        method: 'PUT',
-        body: JSON.stringify({
-          watch_roots: roots,
-          download_dir: document.getElementById('setDownloadDir').value,
-          spreadsheet_id: document.getElementById('setSpreadsheetId').value,
-          youtube_api_key: document.getElementById('setYtApiKey').value || null,
-          youtube_cookies_from_browser: document.getElementById('setYtBrowser').value,
-          soulseek_quality_profile: document.getElementById('setQualityProfile').value,
-          soulseek_username: document.getElementById('setSlskUser').value,
-          soulseek_password: document.getElementById('setSlskPass').value || null,
-          ai_worker_enabled: document.getElementById('setAiEnabled').checked,
-          ai_worker_ollama_url: document.getElementById('setOllamaUrl').value,
-          ai_worker_ollama_model: document.getElementById('setOllamaModel').value,
-          ai_worker_searxng_url: document.getElementById('setSearxngUrl').value,
-        }),
-      });
-      document.getElementById('setSlskPass').value = '';
-      document.getElementById('setYtApiKey').value = '';
-      toast('Settings saved!');
-      loadSettings();
+      try {
+        const roots = document.getElementById('setWatchRoots').value.split(',').map(s => s.trim()).filter(Boolean);
+        await api('/settings', {
+          method: 'PUT',
+          body: JSON.stringify({
+            watch_roots: roots,
+            download_dir: document.getElementById('setDownloadDir').value,
+            spreadsheet_id: document.getElementById('setSpreadsheetId').value,
+            youtube_api_key: document.getElementById('setYtApiKey').value || null,
+            youtube_cookies_from_browser: document.getElementById('setYtBrowser').value,
+            soulseek_quality_profile: document.getElementById('setQualityProfile').value,
+            soulseek_username: document.getElementById('setSlskUser').value,
+            soulseek_password: document.getElementById('setSlskPass').value || null,
+            ai_worker_enabled: document.getElementById('setAiEnabled').checked,
+            ai_worker_ollama_url: document.getElementById('setOllamaUrl').value,
+            ai_worker_ollama_model: document.getElementById('setOllamaModel').value,
+            ai_worker_searxng_url: document.getElementById('setSearxngUrl').value,
+          }),
+        });
+        document.getElementById('setSlskPass').value = '';
+        document.getElementById('setYtApiKey').value = '';
+        toast('Settings saved!');
+        await loadSettings();
+      } catch (e) { showError('Save Settings Failed', e.message); }
     }
 
     function escapeHtml(s) {
