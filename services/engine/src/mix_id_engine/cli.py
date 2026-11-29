@@ -110,13 +110,23 @@ def resolve(limit: int = typer.Option(20, "--limit")) -> None:
     db = MixDatabase(cfg.db_path)
 
     async def _run() -> None:
-        pending = db.list_marks(status=MarkStatus.PENDING)[:limit]
-        for mark in pending:
+        all_pending = db.list_marks(status=MarkStatus.PENDING)
+        # Prioritize marks that have a linked local file or YouTube/source URL, highest rating first
+        all_pending.sort(
+            key=lambda m: (
+                0 if db.get_device_file(m.set_id) else 1,
+                -m.rating,
+                m.start_sec,
+            )
+        )
+        for mark in all_pending[:limit]:
             mix = db.get_set(mark.set_id)
             if not mix:
                 continue
             cands = await resolve_mark_stages_0_to_3(cfg, db, mix, mark)
-            console.print(f"{mix.title[:35]} @ {mark.raw_label}: {len(cands)} candidate(s)")
+            summary = f"{cands[0].artist} - {cands[0].title}" if cands else "AI_QUEUED"
+            console.print(f"[cyan]{mix.title[:35]}[/cyan] @ {mark.raw_label}: {summary}")
+            console.file.flush()
 
     try:
         asyncio.run(_run())

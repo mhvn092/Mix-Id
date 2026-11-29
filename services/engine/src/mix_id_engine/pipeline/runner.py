@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from mix_id_engine.config import AppConfig
@@ -33,37 +34,49 @@ async def resolve_mark_stages_0_to_3(
     # Stage 0 / cached cues
     cues = db.get_set_tracklist(mix.set_id)
 
-    # Stage 1: Origin YouTube API / yt-dlp
-    if not cues and (mix.youtube_id or mix.source_url):
-        cues = fetch_youtube_cues(cfg, mix.set_id, mix.youtube_id, mix.source_url)
-        if cues:
-            db.replace_set_tracklist(mix.set_id, cues)
-            db.upsert_set(
-                mix.model_copy(
-                    update={
-                        "tracklist_status": TracklistStatus.COMPLETE,
-                        "tracklist_source_url": mix.source_url,
-                        "updated_at": utc_now_iso(),
-                    }
-                )
+    if not cues and mix.tracklist_status != TracklistStatus.NOT_FOUND:
+        # Stage 1: Origin YouTube API / yt-dlp
+        if mix.youtube_id or mix.source_url:
+            cues = await asyncio.to_thread(
+                fetch_youtube_cues, cfg, mix.set_id, mix.youtube_id, mix.source_url
             )
+            if cues:
+                db.replace_set_tracklist(mix.set_id, cues)
+                db.upsert_set(
+                    mix.model_copy(
+                        update={
+                            "tracklist_status": TracklistStatus.COMPLETE,
+                            "tracklist_source_url": mix.source_url,
+                            "updated_at": utc_now_iso(),
+                        }
+                    )
+                )
 
-    # Stage 2: Specialist set databases (mixes.wiki / Setlist.fm)
-    if not cues:
-        cues = await search_mixes_wiki(mix.set_id, mix.title)
-        if not cues and mix.artist:
-            cues = await search_setlist_fm(cfg, mix.set_id, mix.artist)
-        if cues:
-            db.replace_set_tracklist(mix.set_id, cues)
-            db.upsert_set(
-                mix.model_copy(
-                    update={
-                        "tracklist_status": TracklistStatus.COMPLETE,
-                        "tracklist_source_url": cues[0].source_url,
-                        "updated_at": utc_now_iso(),
-                    }
+        # Stage 2: Specialist set databases (mixes.wiki / Setlist.fm)
+        if not cues:
+            cues = await search_mixes_wiki(mix.set_id, mix.title)
+            if not cues and mix.artist:
+                cues = await search_setlist_fm(cfg, mix.set_id, mix.artist)
+            if cues:
+                db.replace_set_tracklist(mix.set_id, cues)
+                db.upsert_set(
+                    mix.model_copy(
+                        update={
+                            "tracklist_status": TracklistStatus.COMPLETE,
+                            "tracklist_source_url": cues[0].source_url,
+                            "updated_at": utc_now_iso(),
+                        }
+                    )
                 )
-            )
+            else:
+                db.upsert_set(
+                    mix.model_copy(
+                        update={
+                            "tracklist_status": TracklistStatus.NOT_FOUND,
+                            "updated_at": utc_now_iso(),
+                        }
+                    )
+                )
 
     hits = resolve_cues_with_transition_window(cues, mark.start_sec, window_sec=45)
     for rank, hit in enumerate(hits, start=1):

@@ -155,7 +155,13 @@ def fetch_youtube_cues(cfg: AppConfig, set_id: str, youtube_id: str, source_url:
         "no_warnings": True,
         "skip_download": True,
         "getcomments": True,
-        "extractor_args": {"youtube": {"max_comments": ["60", "all", "0", "0"]}},
+        "socket_timeout": 15,
+        "extractor_args": {
+            "youtube": {
+                "comment_sort": ["top"],
+                "max_comments": ["40", "40", "2", "10"],
+            }
+        },
     }
     if cfg.youtube.cookies_from_browser:
         ydl_opts["cookiesfrombrowser"] = (cfg.youtube.cookies_from_browser,)
