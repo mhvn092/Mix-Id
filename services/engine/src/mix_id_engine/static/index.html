@@ -410,18 +410,24 @@
             </div>
             <div class="grid-2">
               <div>
-                <div class="muted">Deck A: In Mix (±10s)</div>
-                <audio controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
+                <div class="toolbar" style="margin-bottom:4px;">
+                  <span class="muted">Deck A: In Mix (±10s)</span>
+                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', -15)">-15s</button>
+                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', 0)">0s</button>
+                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', 15)">+15s</button>
+                </div>
+                <audio id="deckA-${m.mark_id}" controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
               </div>
               <div>
                 ${cands.length ? cands.map(c => `
                   <div style="margin-bottom:8px;">
                     <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
                     <div class="muted">${escapeHtml(c.evidence_text)}</div>
-                    ${c.preview_url && c.preview_provider !== 'YOUTUBE' ? `<audio controls src="${escapeHtml(c.preview_url)}" preload="none"></audio>` : ''}
+                    ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
                     <div class="toolbar" style="margin-top:6px;">
                       <button class="btn good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
                       <button class="btn warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
+                      <a class="btn" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
                     </div>
                   </div>
                 `).join('') : '<div class="muted">No candidates yet.</div>'}
@@ -446,6 +452,13 @@
       await api(`/marks/${markId}/queue-ai`, { method: 'POST' });
       toast('Queued for Windows AI worker.');
       loadVerifyMarks();
+    }
+
+    function nudgeDeckA(markId, offsetSec) {
+      const audio = document.getElementById('deckA-' + markId);
+      if (!audio) return;
+      audio.src = `/marks/${markId}/snippet?offset_sec=${offsetSec}&t=${Date.now()}`;
+      audio.play().catch(() => {});
     }
 
     async function loadTracks() {

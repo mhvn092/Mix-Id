@@ -50,6 +50,12 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   Future<void> _playDeckB(Candidate c) async {
     await _deckA.pause();
+    if (widget.ctrl.engineOnline && c.trackKind != 'UNRELEASED_ID') {
+      await _deckB.setUrl(widget.ctrl.engine.candidatePreviewUrl(c.candidateId));
+      setState(() => _playingKey = 'B:${c.candidateId}');
+      await _deckB.play();
+      return;
+    }
     if (c.previewUrl.isEmpty || c.previewProvider == 'YOUTUBE') {
       if (c.externalUrl.isNotEmpty) {
         await launchUrl(Uri.parse(c.externalUrl), mode: LaunchMode.externalApplication);

@@ -136,6 +136,9 @@ class EngineClient {
       _u('/marks/$markId/snippet', offsetSec != 0 ? {'offset_sec': '$offsetSec'} : null)
           .toString();
 
+  String candidatePreviewUrl(String candidateId) =>
+      _u('/candidates/$candidateId/preview').toString();
+
   Future<List<Track>> listTracks({String? downloadState}) async {
     final res = await _http.get(
       _u('/tracks', downloadState != null ? {'download_state': downloadState} : null),

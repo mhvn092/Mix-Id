@@ -6,9 +6,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from zeroconf import ServiceInfo, Zeroconf
 
@@ -19,11 +20,13 @@ from mix_id_engine.models import (
     Mark,
     MarkStatus,
     MixSet,
+    PreviewProvider,
     QualityProfile,
     SetVerdict,
     TrackKind,
     utc_now_iso,
 )
+from mix_id_engine.pipeline.previews import fetch_preview
 from mix_id_engine.pipeline.runner import resolve_mark_stages_0_to_3
 from mix_id_engine.pipeline.slicer import slice_snippet
 from mix_id_engine.scanner import scan_watch_roots
@@ -484,6 +487,40 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 out_opus=opus_path,
             )
         return FileResponse(path=opus_path, media_type="audio/ogg")
+
+    @app.get("/candidates/{candidate_id}/preview")
+    async def get_candidate_preview(candidate_id: str) -> Response:
+        cand = db.get_candidate(candidate_id)
+        if not cand:
+            raise HTTPException(status_code=404, detail="Candidate not found")
+
+        url = cand.preview_url
+        provider = cand.preview_provider
+        needs_refresh = (
+            not url
+            or provider == PreviewProvider.YOUTUBE
+            or "dzcdn.net" in url
+        )
+
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            if not needs_refresh and url:
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code == 200 and resp.content:
+                        ctype = resp.headers.get("content-type", "audio/mp4")
+                        return Response(content=resp.content, media_type=ctype)
+                except httpx.HTTPError:
+                    pass
+
+            fresh = await fetch_preview(cand.artist, cand.title)
+            if not fresh.preview_url or fresh.provider == PreviewProvider.YOUTUBE:
+                raise HTTPException(status_code=404, detail="No audio preview available")
+            resp = await client.get(fresh.preview_url)
+            if resp.status_code != 200 or not resp.content:
+                raise HTTPException(status_code=502, detail="Failed to fetch preview audio")
+            db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider)
+            ctype = resp.headers.get("content-type", "audio/mp4")
+            return Response(content=resp.content, media_type=ctype)
 
     # --- Tracks & Soulseek ---
 

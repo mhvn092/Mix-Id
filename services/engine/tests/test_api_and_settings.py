@@ -93,3 +93,7 @@ def test_safe_delete_guard_returns_409_via_api(tmp_path: Path) -> None:
         )
         assert r_del.status_code == 409
         assert mix_file.exists()
+
+        # Nonexistent candidate preview returns 404
+        r_prev = client.get("/candidates/nonexistent-id/preview")
+        assert r_prev.status_code == 404

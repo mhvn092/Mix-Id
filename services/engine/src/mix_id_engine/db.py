@@ -412,32 +412,47 @@ class MixDatabase:
         )
         self.conn.commit()
 
+    def _row_to_candidate(self, r: sqlite3.Row) -> Candidate:
+        return Candidate(
+            candidate_id=r["candidate_id"],
+            mark_id=r["mark_id"],
+            rank=r["rank"],
+            confidence=r["confidence"],
+            stage_source=StageSource(r["stage_source"]),
+            raw_credit=r["raw_credit"],
+            artist=r["artist"],
+            title=r["title"],
+            mix_name=r["mix_name"],
+            track_kind=TrackKind(r["track_kind"]),
+            mashup_parts=json.loads(r["mashup_parts_json"] or "[]"),
+            preview_url=r["preview_url"],
+            preview_provider=PreviewProvider(r["preview_provider"]),
+            external_url=r["external_url"],
+            evidence_text=r["evidence_text"],
+            created_at=r["created_at"],
+        )
+
+    def get_candidate(self, candidate_id: str) -> Candidate | None:
+        row = self.conn.execute(
+            "SELECT * FROM candidates WHERE candidate_id = ?", (candidate_id,)
+        ).fetchone()
+        return self._row_to_candidate(row) if row else None
+
+    def update_candidate_preview(
+        self, candidate_id: str, preview_url: str, preview_provider: PreviewProvider
+    ) -> None:
+        self.conn.execute(
+            "UPDATE candidates SET preview_url = ?, preview_provider = ?, dirty = 1 WHERE candidate_id = ?",
+            (preview_url, preview_provider.value, candidate_id),
+        )
+        self.conn.commit()
+
     def list_candidates(self, mark_id: str) -> list[Candidate]:
         rows = self.conn.execute(
             "SELECT * FROM candidates WHERE mark_id = ? ORDER BY rank ASC, confidence DESC",
             (mark_id,),
         ).fetchall()
-        return [
-            Candidate(
-                candidate_id=r["candidate_id"],
-                mark_id=r["mark_id"],
-                rank=r["rank"],
-                confidence=r["confidence"],
-                stage_source=StageSource(r["stage_source"]),
-                raw_credit=r["raw_credit"],
-                artist=r["artist"],
-                title=r["title"],
-                mix_name=r["mix_name"],
-                track_kind=TrackKind(r["track_kind"]),
-                mashup_parts=json.loads(r["mashup_parts_json"] or "[]"),
-                preview_url=r["preview_url"],
-                preview_provider=PreviewProvider(r["preview_provider"]),
-                external_url=r["external_url"],
-                evidence_text=r["evidence_text"],
-                created_at=r["created_at"],
-            )
-            for r in rows
-        ]
+        return [self._row_to_candidate(r) for r in rows]
 
     # --- Tracks (Canonical Deduplicated) ---
 
