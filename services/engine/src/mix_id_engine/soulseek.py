@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,20 +12,49 @@ from mix_id_engine.models import DownloadState, QualityProfile, Track
 BANNED_SET_KEYWORDS = ("live set", "boiler room", "tomorrowland", "full set", "continuous mix")
 
 
-def build_sldl_args(cfg: AppConfig, csv_path: Path, download_dir: Path) -> list[str]:
-    """Build sldl (slsk-batchdl) CLI arguments matching the configured quality profile."""
-    sc = cfg.soulseek
-    args = [
-        sc.sldl_binary,
-        str(csv_path),
-        "--path",
-        str(download_dir),
-        "--length-tol",
-        str(sc.length_tolerance_sec),
-        "--desperate",
-        "--print",
-        "results",
+def resolve_soulseek_binary(cfg: AppConfig) -> str | None:
+    """Resolve sldl / sockseek binary from config, PATH, or local data/bin directory."""
+    configured = (cfg.soulseek.sldl_binary or "").strip()
+    local_bins = [
+        cfg.resolved_data_dir / "bin" / "sockseek",
+        cfg.resolved_data_dir / "bin" / "sldl",
     ]
+    if configured:
+        p = Path(configured).expanduser()
+        if p.is_file():
+            return str(p)
+        found = shutil.which(configured)
+        if found:
+            return found
+
+    for candidate in local_bins:
+        if candidate.is_file():
+            return str(candidate)
+
+    for fallback_name in ("sockseek", "sldl"):
+        found = shutil.which(fallback_name)
+        if found:
+            return found
+    return None
+
+
+def build_sldl_args(
+    cfg: AppConfig, csv_path: Path, download_dir: Path, *, binary_path: str | None = None
+) -> list[str]:
+    """Build Sockseek 3.1+ / sldl CLI arguments matching the configured quality profile."""
+    sc = cfg.soulseek
+    bin_resolved = binary_path or resolve_soulseek_binary(cfg) or sc.sldl_binary
+    is_sockseek = Path(bin_resolved).name.lower().startswith("sockseek")
+
+    args = [bin_resolved, str(csv_path)]
+    if is_sockseek:
+        args.extend(["-o", str(download_dir), "--no-progress", "--no-config"])
+    else:
+        args.extend(["--path", str(download_dir), "--print", "results"])
+
+    args.extend(["--length-tol", str(sc.length_tolerance_sec), "--desperate"])
+    if sc.listen_port > 0:
+        args.extend(["--listen-port", str(sc.listen_port)])
     if sc.username:
         args.extend(["--user", sc.username])
     if sc.password:
@@ -99,7 +129,18 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     if not tracks:
         return {"queued": 0, "downloaded": 0, "error": ""}
 
-    cmd = build_sldl_args(cfg, csv_path, dl_dir)
+    bin_resolved = resolve_soulseek_binary(cfg)
+    if not bin_resolved:
+        return {
+            "queued": len(tracks),
+            "downloaded": 0,
+            "error": (
+                f"Soulseek CLI '{cfg.soulseek.sldl_binary}' was not found. "
+                f"Place sockseek/sldl in PATH or data/bin/, or use Export CSV ({csv_path})."
+            ),
+        }
+
+    cmd = build_sldl_args(cfg, csv_path, dl_dir, binary_path=bin_resolved)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except FileNotFoundError:
@@ -107,8 +148,8 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
             "queued": len(tracks),
             "downloaded": 0,
             "error": (
-                f"Soulseek CLI '{cfg.soulseek.sldl_binary}' is not installed in PATH. "
-                f"Install slsk-batchdl (sldl) or use Export CSV ({csv_path})."
+                f"Soulseek CLI '{bin_resolved}' could not be executed. "
+                f"Use Export CSV ({csv_path})."
             ),
         }
     downloaded_count = 0

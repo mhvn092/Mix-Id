@@ -236,3 +236,21 @@ def test_extract_tracklist_and_resolve_all(tmp_path: Path, monkeypatch) -> None:
         r_reslice = client.post(f"/marks/{m1.mark_id}/reslice", json={"offset_shift_sec": 20})
         assert r_reslice.status_code == 200
         assert "No local" in r_reslice.json()["error"]
+
+
+def test_sockseek_and_sldl_cli_args(tmp_path: Path) -> None:
+    from mix_id_engine.soulseek import build_sldl_args
+
+    cfg = AppConfig(project_root=tmp_path, data_dir=str(tmp_path / "data"))
+    csv_path = tmp_path / "data" / "sldl_queue.csv"
+    dl_dir = tmp_path / "dl"
+
+    sock_args = build_sldl_args(cfg, csv_path, dl_dir, binary_path="/usr/local/bin/sockseek")
+    assert sock_args[0] == "/usr/local/bin/sockseek"
+    assert "-o" in sock_args
+    assert "--no-progress" in sock_args
+    assert "--print" not in sock_args
+
+    sldl_args = build_sldl_args(cfg, csv_path, dl_dir, binary_path="sldl")
+    assert sldl_args[0] == "sldl"
+    assert "--path" in sldl_args

@@ -1,7 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
-import '../models/mix_models.dart';
 import '../state/app_controller.dart';
 import 'set_detail_screen.dart';
 

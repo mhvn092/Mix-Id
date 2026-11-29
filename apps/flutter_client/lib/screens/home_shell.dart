@@ -80,10 +80,10 @@ class _HomeShellState extends State<HomeShell> {
                   selectedIndex: _index,
                   onDestinationSelected: (i) => setState(() => _index = i),
                   destinations: const [
-                    NavigationDestination(icon: Icon(Icons.library_music), label: Text('Sets')),
-                    NavigationDestination(icon: Icon(Icons.hearing), label: Text('Verify')),
-                    NavigationDestination(icon: Icon(Icons.download), label: Text('Soulseek')),
-                    NavigationDestination(icon: Icon(Icons.settings), label: Text('Settings')),
+                    NavigationDestination(icon: Icon(Icons.library_music), label: 'Sets'),
+                    NavigationDestination(icon: Icon(Icons.hearing), label: 'Verify'),
+                    NavigationDestination(icon: Icon(Icons.download), label: 'Soulseek'),
+                    NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
                   ],
                 ),
         );

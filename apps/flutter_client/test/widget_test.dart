@@ -3,11 +3,45 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:mix_id_client/data/local_store.dart';
 import 'package:mix_id_client/main.dart';
+import 'package:mix_id_client/models/mix_models.dart';
 import 'package:mix_id_client/state/app_controller.dart';
+
+class _InMemoryTestStore extends LocalStore {
+  final List<MixSet> _sets = [];
+  final List<Mark> _marks = [];
+  final List<Track> _tracks = [];
+
+  @override
+  Future<void> upsertSets(List<MixSet> items, {bool dirty = false}) async {
+    _sets.addAll(items);
+  }
+
+  @override
+  Future<List<MixSet>> listSets() async => List.of(_sets);
+
+  @override
+  Future<void> upsertMarks(List<Mark> items, {bool dirty = false}) async {
+    _marks.addAll(items);
+  }
+
+  @override
+  Future<List<Mark>> listMarks({String? setId}) async => List.of(_marks);
+
+  @override
+  Future<void> upsertTracks(List<Track> items) async {
+    _tracks.addAll(items);
+  }
+
+  @override
+  Future<List<Track>> listTracks() async => List.of(_tracks);
+
+  @override
+  Future<void> close() async {}
+}
 
 void main() {
   testWidgets('MixIdApp renders tabs and logs offline timestamp mark', (WidgetTester tester) async {
-    final store = LocalStore(overridePath: ':memory:');
+    final store = _InMemoryTestStore();
     final ctrl = AppController(store: store);
     await ctrl.addSet('Test Boiler Room Set');
 
