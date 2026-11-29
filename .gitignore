@@ -1,6 +1,6 @@
 # Runtime & user data (never commit local DBs, snippets, or exports)
-.tooling/
-data/
+/.tooling/
+/data/
 *.tar.gz
 *.db
 *.db-wal
