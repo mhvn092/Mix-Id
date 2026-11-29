@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -65,6 +66,59 @@ def load_or_login_google_credentials(cfg: AppConfig, interactive: bool = False) 
     cfg.token_path.write_text(creds.to_json(), encoding="utf-8")
     cfg.token_path.chmod(0o600)
     return creds
+
+
+def get_authenticated_email(creds: Credentials) -> str:
+    """Read authenticated Google user email via Drive about endpoint (uses drive.file scope)."""
+    try:
+        drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+        about = drive.about().get(fields="user(emailAddress,displayName)").execute()
+        return str(about.get("user", {}).get("emailAddress") or "")
+    except Exception:
+        return ""
+
+
+class OAuthFlowManager:
+    """Manages non-blocking in-app browser OAuth 2.0 PKCE login for Desktop clients."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.state: str = "idle"  # idle | pending_browser | authenticated | error
+        self.error: str = ""
+
+    def start_login(self, cfg: AppConfig) -> str:
+        with self._lock:
+            if self.state == "pending_browser":
+                return self.state
+            secrets_path = cfg.resolved_client_secrets_file
+            if not secrets_path.exists():
+                self.state = "error"
+                self.error = (
+                    f"OAuth client_secret.json not found at {secrets_path}. "
+                    "Pick or paste your Desktop OAuth JSON in Settings first."
+                )
+                return self.state
+            self.state = "pending_browser"
+            self.error = ""
+
+        def _worker() -> None:
+            try:
+                load_or_login_google_credentials(cfg, interactive=True)
+                with self._lock:
+                    self.state = "authenticated"
+                    self.error = ""
+            except Exception as exc:
+                with self._lock:
+                    self.state = "error"
+                    self.error = str(exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return self.state
+
+    def reset(self) -> None:
+        with self._lock:
+            self.state = "idle"
+            self.error = ""
 
 
 class GoogleSheetsSync:

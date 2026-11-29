@@ -1,0 +1,95 @@
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from mix_id_engine.api import create_app
+from mix_id_engine.config import AppConfig
+from mix_id_engine.db import MixDatabase
+from mix_id_engine.models import DeviceFile, Mark, MixSet, QualityProfile, SetVerdict
+
+
+def test_settings_and_in_app_oauth_endpoints(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        project_root=tmp_path,
+        data_dir=str(tmp_path / "data"),
+        watch_roots=[str(tmp_path / "Mixes")],
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        # Built-in desktop app UI
+        r_ui = client.get("/")
+        assert r_ui.status_code == 200
+        assert "Sign in with Google" in r_ui.text
+
+        # Initial auth status
+        r_auth = client.get("/auth/google/status")
+        assert r_auth.status_code == 200
+        assert r_auth.json()["signed_in"] is False
+        assert r_auth.json()["has_client_secrets"] is False
+
+        # Reject invalid JSON client secret
+        r_bad = client.post("/auth/google/client-secrets", json={"json_content": "{}"})
+        assert r_bad.status_code == 400
+
+        # Accept valid Desktop OAuth JSON
+        valid_secret = json.dumps(
+            {"installed": {"client_id": "123.apps.googleusercontent.com", "project_id": "mix-id"}}
+        )
+        r_ok = client.post("/auth/google/client-secrets", json={"json_content": valid_secret})
+        assert r_ok.status_code == 200
+        assert client.get("/auth/google/status").json()["has_client_secrets"] is True
+
+        # Update settings in-app
+        r_put = client.put(
+            "/settings",
+            json={
+                "soulseek_quality_profile": QualityProfile.FLAC_PREFERRED.value,
+                "soulseek_username": "dj_test",
+                "ai_worker_enabled": True,
+                "youtube_cookies_from_browser": "chrome",
+            },
+        )
+        assert r_put.status_code == 200
+        body = r_put.json()
+        assert body["soulseek_quality_profile"] == QualityProfile.FLAC_PREFERRED.value
+        assert body["soulseek_username"] == "dj_test"
+        assert body["ai_worker_enabled"] is True
+        assert body["youtube_cookies_from_browser"] == "chrome"
+        assert (tmp_path / "config.toml").exists()
+
+
+def test_safe_delete_guard_returns_409_via_api(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        project_root=tmp_path,
+        data_dir=str(tmp_path / "data"),
+        watch_roots=[str(tmp_path / "Mixes")],
+    )
+    mix_file = tmp_path / "Mixes" / "set.mp4"
+    mix_file.parent.mkdir(parents=True)
+    mix_file.write_bytes(b"fake_mp4")
+
+    db = MixDatabase(cfg.db_path)
+    s = MixSet(title="Delete Test Set", verdict=SetVerdict.LISTENING)
+    db.upsert_set(s)
+    db.upsert_device_file(
+        DeviceFile(set_id=s.set_id, local_uri=str(mix_file), file_size=8, mtime_ns=1, fast_hash="h")
+    )
+    m = Mark(set_id=s.set_id, start_sec=90, raw_label="01:30", rating=3)
+    db.upsert_mark(m)
+    db.close()
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        r_marks = client.get("/marks")
+        assert r_marks.status_code == 200
+        assert len(r_marks.json()) == 1
+        assert r_marks.json()[0]["set_title"] == "Delete Test Set"
+
+        # Trying to delete+trash a set with an unharvested *** mark must return 409 Conflict
+        r_del = client.patch(
+            f"/sets/{s.set_id}",
+            json={"verdict": "DELETE", "trash_file": True},
+        )
+        assert r_del.status_code == 409
+        assert mix_file.exists()

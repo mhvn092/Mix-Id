@@ -1,4 +1,5 @@
 # Runtime & user data (never commit local DBs, snippets, or exports)
+.tooling/
 data/
 *.db
 *.db-wal

@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mix-ID</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #171a23;
+      --panel-2: #1f2430;
+      --border: #2a3142;
+      --text: #e6e9f2;
+      --muted: #9aa3b8;
+      --accent: #7c5cff;
+      --accent-2: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden;
+    }
+    nav {
+      width: 220px; background: var(--panel); border-right: 1px solid var(--border);
+      padding: 16px; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+    }
+    .brand { font-size: 18px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-2); display: inline-block; }
+    nav button {
+      background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 8px;
+      padding: 10px 12px; text-align: left; cursor: pointer; font-size: 14px; font-weight: 500;
+    }
+    nav button.active { background: var(--panel-2); color: var(--text); border-color: var(--border); }
+    nav button:hover { color: var(--text); }
+    .spacer { flex: 1; }
+    .status-pill {
+      font-size: 12px; color: var(--muted); background: var(--panel-2); padding: 8px 10px;
+      border-radius: 8px; border: 1px solid var(--border); line-height: 1.4;
+    }
+    main { flex: 1; overflow-y: auto; padding: 20px 24px; }
+    h1, h2, h3 { margin-top: 0; }
+    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    input, select, textarea {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 14px;
+    }
+    button.btn {
+      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 600;
+    }
+    button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.btn.good { background: var(--accent-2); border-color: var(--accent-2); color: #08120c; }
+    button.btn.warn { background: var(--warn); border-color: var(--warn); color: #161002; }
+    button.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+    button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 16px; margin-bottom: 14px;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .set-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 12px; border-bottom: 1px solid var(--border); cursor: pointer;
+    }
+    .set-row:hover { background: var(--panel-2); }
+    .badge {
+      font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 700;
+      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    }
+    .badge.AMAZING { color: #facc15; border-color: #854d0e; }
+    .badge.KEEP { color: #4ade80; border-color: #166534; }
+    .badge.DELETE { color: #f87171; border-color: #991b1b; }
+    .badge.INCOMPLETE { color: #fb923c; border-color: #9a3412; }
+    .badge.QUEUED { color: #a78bfa; border-color: #5b21b6; }
+    .stars { color: #facc15; font-weight: 700; letter-spacing: 1px; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .toast {
+      position: fixed; bottom: 18px; right: 18px; background: var(--panel-2);
+      border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px;
+      font-size: 13px; max-width: 420px; display: none; z-index: 99;
+    }
+    .hidden { display: none; }
+    audio { width: 100%; height: 36px; margin-top: 6px; }
+    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="brand"><span class="dot" id="connDot"></span> Mix-ID</div>
+    <button id="nav-sets" class="active" onclick="showTab('sets')">Sets &amp; Logger</button>
+    <button id="nav-verify" onclick="showTab('verify')">A/B Verifier</button>
+    <button id="nav-downloads" onclick="showTab('downloads')">Favorites &amp; sldl</button>
+    <button id="nav-settings" onclick="showTab('settings')">Accounts &amp; Settings</button>
+    <div class="spacer"></div>
+    <div class="status-pill" id="sidebarStats">Loading stats...</div>
+  </nav>
+
+  <main>
+    <!-- SETS VIEW -->
+    <section id="tab-sets">
+      <div class="toolbar">
+        <h2 style="margin:0;margin-right:auto;">Sets &amp; Timestamp Logger</h2>
+        <input id="setSearch" placeholder="Search sets..." oninput="renderSets()" />
+        <select id="setFilter" onchange="renderSets()">
+          <option value="">All Verdicts</option>
+          <option value="INCOMPLETE">INCOMPLETE</option>
+          <option value="LISTENING">LISTENING</option>
+          <option value="AMAZING">AMAZING</option>
+          <option value="KEEP">KEEP</option>
+          <option value="DELETE">DELETE</option>
+        </select>
+        <button class="btn primary" onclick="promptNewSet()">+ Add Set</button>
+        <button class="btn" onclick="scanLibrary()">Scan Watch Roots</button>
+      </div>
+      <div id="setDetailCard" class="card hidden"></div>
+      <div class="card" id="setsList"></div>
+    </section>
+
+    <!-- VERIFY VIEW -->
+    <section id="tab-verify" class="hidden">
+      <div class="toolbar">
+        <h2 style="margin:0;margin-right:auto;">A/B Match Verifier</h2>
+        <select id="verifyFilter" onchange="loadVerifyMarks()">
+          <option value="NEEDS_REVIEW">Needs Review</option>
+          <option value="PENDING">Pending ID</option>
+          <option value="AI_QUEUED">Windows AI Queue</option>
+        </select>
+        <button class="btn" onclick="loadVerifyMarks()">Refresh</button>
+      </div>
+      <div id="verifyList"></div>
+    </section>
+
+    <!-- DOWNLOADS VIEW -->
+    <section id="tab-downloads" class="hidden">
+      <div class="toolbar">
+        <h2 style="margin:0;margin-right:auto;">Favorites &amp; Soulseek (sldl)</h2>
+        <select id="trackFilter" onchange="loadTracks()">
+          <option value="QUEUED">Queued (** &amp; ***)</option>
+          <option value="WATCHLIST_ID">ID Watchlist</option>
+          <option value="DOWNLOADED">Downloaded</option>
+          <option value="">All Tracks</option>
+        </select>
+        <button class="btn" onclick="exportSldl()">Export CSV</button>
+        <button class="btn primary" onclick="runSldl()">Run Soulseek (sldl)</button>
+      </div>
+      <div class="card" id="tracksList"></div>
+    </section>
+
+    <!-- SETTINGS & IN-APP OAUTH VIEW -->
+    <section id="tab-settings" class="hidden">
+      <h2>Accounts &amp; Settings</h2>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Google Account &amp; Sheets Sync</h3>
+          <p class="muted" id="authSummary">Checking Google sign-in status...</p>
+          <label class="field">
+            Desktop OAuth client_secret.json (pick file once, stored securely in data/)
+            <input type="file" accept=".json" onchange="uploadClientSecret(event)" />
+          </label>
+          <div class="toolbar">
+            <button class="btn primary" id="btnGoogleLogin" onclick="googleLogin()">Sign in with Google</button>
+            <button class="btn good" onclick="initGoogleSheet()">Create &amp; Link Mix-ID Sheet</button>
+            <button class="btn" onclick="syncSheets()">Sync Now</button>
+            <button class="btn" onclick="googleLogout()">Sign Out</button>
+          </div>
+          <label class="field">
+            Linked Spreadsheet ID
+            <input id="setSpreadsheetId" placeholder="Auto-filled when you create/link sheet" />
+          </label>
+          <div id="sheetLinkBox" class="muted"></div>
+        </div>
+
+        <div class="card">
+          <h3>Library, Soulseek, YouTube &amp; Windows AI</h3>
+          <label class="field">
+            Watch Roots (comma-separated paths)
+            <input id="setWatchRoots" />
+          </label>
+          <label class="field">
+            Soulseek Download Folder
+            <input id="setDownloadDir" />
+          </label>
+          <label class="field">
+            Soulseek Quality Profile
+            <select id="setQualityProfile">
+              <option value="320_256_preferred">320 / 256 Preferred (Accept First Available Fallback)</option>
+              <option value="flac_preferred">FLAC / Lossless Preferred</option>
+              <option value="320_strict">320 kbps MP3 Strict Only</option>
+            </select>
+          </label>
+          <label class="field">
+            Soulseek Username &amp; Password (optional, saved locally)
+            <div style="display:flex;gap:8px;">
+              <input id="setSlskUser" placeholder="Username" style="flex:1;" />
+              <input id="setSlskPass" type="password" placeholder="Leave blank to keep existing" style="flex:1;" />
+            </div>
+          </label>
+          <label class="field">
+            YouTube Browser Cookies (yt-dlp VPN fallback)
+            <select id="setYtBrowser">
+              <option value="">None (Use YouTube Data API v3)</option>
+              <option value="chrome">chrome</option>
+              <option value="firefox">firefox</option>
+              <option value="brave">brave</option>
+              <option value="edge">edge</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;">
+            <input type="checkbox" id="setAiEnabled" /> Enable Windows Last-Resort AI Worker (Ollama + SearXNG)
+          </label>
+          <div style="display:flex;gap:8px;">
+            <label class="field" style="flex:1;">Ollama URL <input id="setOllamaUrl" /></label>
+            <label class="field" style="flex:1;">Model <input id="setOllamaModel" /></label>
+          </div>
+          <label class="field">SearXNG URL <input id="setSearxngUrl" /></label>
+          <button class="btn primary" onclick="saveSettings()">Save Settings</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let allSets = [];
+    let activeSetId = null;
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 4000);
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || res.statusText);
+      }
+      return res.json();
+    }
+
+    function showTab(name) {
+      for (const t of ['sets', 'verify', 'downloads', 'settings']) {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+        document.getElementById('nav-' + t).classList.toggle('active', t === name);
+      }
+      if (name === 'verify') loadVerifyMarks();
+      if (name === 'downloads') loadTracks();
+      if (name === 'settings') { loadAuthStatus(); loadSettings(); }
+    }
+
+    function fmtSec(sec) {
+      sec = Math.max(0, Number(sec || 0));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+      const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+      return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+
+    function parseTs(str) {
+      const parts = str.trim().split(':').map(Number);
+      if (parts.some(Number.isNaN)) return 0;
+      if (parts.length === 3) return parts[0]*3600 + parts[1]*60 + parts[2];
+      if (parts.length === 2) return parts[0]*60 + parts[1];
+      return Number(str) || 0;
+    }
+
+    async function loadAll() {
+      try {
+        const [h, sets] = await Promise.all([api('/health'), api('/sets')]);
+        allSets = sets;
+        document.getElementById('sidebarStats').innerHTML =
+          `Sets: <b>${h.stats.sets_total}</b> (${h.stats.sets_linked_local} local)<br>` +
+          `Marks: <b>${h.stats.marks_total}</b><br>` +
+          `Tracks Queued: <b>${h.stats.tracks_by_download_state.QUEUED || 0}</b>`;
+        renderSets();
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    function renderSets() {
+      const q = document.getElementById('setSearch').value.toLowerCase();
+      const v = document.getElementById('setFilter').value;
+      const filtered = allSets.filter(s =>
+        (!v || s.verdict === v) &&
+        (!q || s.title.toLowerCase().includes(q) || (s.local_rel_path || '').toLowerCase().includes(q))
+      );
+      document.getElementById('setsList').innerHTML = filtered.slice(0, 120).map(s => `
+        <div class="set-row" onclick="openSet('${s.set_id}')">
+          <div>
+            <div><b>${escapeHtml(s.title)}</b></div>
+            <div class="muted">${escapeHtml(s.local_rel_path || s.source_url || 'No local file linked yet')}</div>
+          </div>
+          <span class="badge ${s.verdict}">${s.verdict}</span>
+        </div>
+      `).join('') || '<div class="muted">No sets match filter.</div>';
+    }
+
+    async function openSet(setId) {
+      activeSetId = setId;
+      const data = await api(`/sets/${setId}`);
+      const s = data.set;
+      const card = document.getElementById('setDetailCard');
+      card.classList.remove('hidden');
+      card.innerHTML = `
+        <div class="toolbar">
+          <h3 style="margin:0;margin-right:auto;">${escapeHtml(s.title)}</h3>
+          <button class="btn good" onclick="setVerdict('${s.set_id}','AMAZING')">Amazing (Move to Favs)</button>
+          <button class="btn" onclick="setVerdict('${s.set_id}','KEEP')">Keep</button>
+          <button class="btn warn" onclick="setVerdict('${s.set_id}','INCOMPLETE')">Incomplete</button>
+          <button class="btn danger" onclick="setVerdict('${s.set_id}','DELETE',true)">Delete (Safe Trash)</button>
+          <button class="btn" onclick="document.getElementById('setDetailCard').classList.add('hidden')">Close</button>
+        </div>
+        <div class="toolbar">
+          <input id="newTs" placeholder="MM:SS or H:MM:SS" style="width:140px;" />
+          <input id="newNote" placeholder="Optional note" style="flex:1;" />
+          <button class="btn" onclick="quickMark('${s.set_id}',0)">OK</button>
+          <button class="btn" onclick="quickMark('${s.set_id}',1)">★</button>
+          <button class="btn primary" onclick="quickMark('${s.set_id}',2)">★★</button>
+          <button class="btn warn" onclick="quickMark('${s.set_id}',3)">★★★</button>
+        </div>
+        <div>
+          ${(data.marks_with_candidates || []).map(item => {
+            const m = item.mark;
+            const c0 = (item.candidates || [])[0];
+            return `<div class="set-row" style="cursor:default;">
+              <div>
+                <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+                <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
+                ${c0 ? ` — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}` : ''}
+                <span class="badge">${m.status}</span>
+              </div>
+              <button class="btn" onclick="resolveMark('${m.mark_id}')">Identify</button>
+            </div>`;
+          }).join('') || '<div class="muted">No timestamps logged yet.</div>'}
+        </div>
+      `;
+    }
+
+    async function quickMark(setId, rating) {
+      const tsStr = document.getElementById('newTs').value || '0:00';
+      const note = document.getElementById('newNote').value || '';
+      await api(`/sets/${setId}/marks`, {
+        method: 'POST',
+        body: JSON.stringify({ start_sec: parseTs(tsStr), raw_label: tsStr, rating, user_note: note, created_device: 'desktop-ui' }),
+      });
+      toast('Timestamp logged!');
+      openSet(setId);
+      loadAll();
+    }
+
+    async function resolveMark(markId) {
+      toast('Running Stages 0-3 identification...');
+      const res = await api(`/marks/${markId}/resolve`, { method: 'POST' });
+      toast(`Status: ${res.mark.status} (${res.candidates.length} candidate(s))`);
+      if (activeSetId) openSet(activeSetId);
+    }
+
+    async function setVerdict(setId, verdict, trashFile = false) {
+      try {
+        const res = await api(`/sets/${setId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ verdict, trash_file: trashFile }),
+        });
+        toast(res.triage_note || `Updated verdict -> ${verdict}`);
+        await loadAll();
+        if (activeSetId === setId) openSet(setId);
+      } catch (e) {
+        toast('Blocked: ' + e.message);
+      }
+    }
+
+    async function promptNewSet() {
+      const title = prompt('Set title:');
+      if (!title) return;
+      const source_url = prompt('YouTube / SoundCloud URL (optional):') || '';
+      const created = await api('/sets', { method: 'POST', body: JSON.stringify({ title, source_url }) });
+      await loadAll();
+      openSet(created.set_id);
+    }
+
+    async function scanLibrary() {
+      toast('Scanning Watch Roots...');
+      const res = await api('/scan', { method: 'POST' });
+      toast(`Scanned ${res.scanned} files (${res.created_sets} new, ${res.linked_existing} linked).`);
+      loadAll();
+    }
+
+    async function loadVerifyMarks() {
+      const st = document.getElementById('verifyFilter').value;
+      const rows = await api(`/marks?status=${encodeURIComponent(st)}`);
+      document.getElementById('verifyList').innerHTML = rows.slice(0, 60).map(row => {
+        const m = row.mark;
+        const cands = row.candidates || [];
+        return `
+          <div class="card">
+            <div class="toolbar" style="margin-bottom:8px;">
+              <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+              <b>${escapeHtml(row.set_title)}</b>
+              <span class="badge">${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</span>
+              <span class="badge">${m.status}</span>
+              <button class="btn" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue for Windows AI</button>
+            </div>
+            <div class="grid-2">
+              <div>
+                <div class="muted">Deck A: In Mix (±10s)</div>
+                <audio controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
+              </div>
+              <div>
+                ${cands.length ? cands.map(c => `
+                  <div style="margin-bottom:8px;">
+                    <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
+                    <div class="muted">${escapeHtml(c.evidence_text)}</div>
+                    ${c.preview_url && c.preview_provider !== 'YOUTUBE' ? `<audio controls src="${escapeHtml(c.preview_url)}" preload="none"></audio>` : ''}
+                    <div class="toolbar" style="margin-top:6px;">
+                      <button class="btn good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
+                      <button class="btn warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
+                    </div>
+                  </div>
+                `).join('') : '<div class="muted">No candidates yet.</div>'}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('') || '<div class="card muted">Queue empty for this status.</div>';
+    }
+
+    async function confirmCand(markId, artist, title, mixName, trackKind) {
+      await api(`/marks/${markId}/confirm`, {
+        method: 'POST',
+        body: JSON.stringify({ artist, title, mix_name: mixName, track_kind: trackKind }),
+      });
+      toast('Confirmed!');
+      loadVerifyMarks();
+      loadAll();
+    }
+
+    async function queueAi(markId) {
+      await api(`/marks/${markId}/queue-ai`, { method: 'POST' });
+      toast('Queued for Windows AI worker.');
+      loadVerifyMarks();
+    }
+
+    async function loadTracks() {
+      const st = document.getElementById('trackFilter').value;
+      const tracks = await api(st ? `/tracks?download_state=${encodeURIComponent(st)}` : '/tracks');
+      document.getElementById('tracksList').innerHTML = tracks.map(t => `
+        <div class="set-row" style="cursor:default;">
+          <div>
+            <span class="stars">${'★'.repeat(t.max_rating || 0)}</span>
+            <b>${escapeHtml(t.canonical_artist)} - ${escapeHtml(t.canonical_title)}</b>
+            ${t.mix_or_version ? `(${escapeHtml(t.mix_or_version)})` : ''}
+            <div class="muted">${escapeHtml(t.soulseek_query)}</div>
+          </div>
+          <span class="badge ${t.download_state}">${t.download_state}</span>
+        </div>
+      `).join('') || '<div class="muted">No tracks in this filter.</div>';
+    }
+
+    async function exportSldl() {
+      const res = await api('/soulseek/export', { method: 'POST' });
+      toast(`Exported ${res.exported} tracks to ${res.csv_path}`);
+    }
+
+    async function runSldl() {
+      toast('Running sldl batch...');
+      const res = await api('/soulseek/run', { method: 'POST' });
+      toast(`Soulseek done: ${res.downloaded}/${res.queued} downloaded.`);
+      loadTracks();
+    }
+
+    async function loadAuthStatus() {
+      const st = await api('/auth/google/status');
+      const el = document.getElementById('authSummary');
+      if (st.signed_in) {
+        el.textContent = `Signed in as ${st.email || 'Google User'}`;
+      } else if (st.flow_state === 'pending_browser') {
+        el.textContent = 'Waiting for browser Google Sign-In...';
+      } else {
+        el.textContent = st.has_client_secrets ? 'Not signed in (OAuth client JSON ready).' : 'Pick your Desktop OAuth client_secret.json first.';
+      }
+      document.getElementById('setSpreadsheetId').value = st.spreadsheet_id || '';
+      document.getElementById('sheetLinkBox').innerHTML = st.spreadsheet_url
+        ? `Workbook: <a href="${st.spreadsheet_url}" target="_blank" style="color:#a78bfa;">Open Google Sheet</a>`
+        : '';
+    }
+
+    async function uploadClientSecret(ev) {
+      const file = ev.target.files[0];
+      if (!file) return;
+      const text = await file.text();
+      await api('/auth/google/client-secrets', { method: 'POST', body: JSON.stringify({ json_content: text }) });
+      toast('Saved Desktop OAuth client_secret.json!');
+      loadAuthStatus();
+    }
+
+    async function googleLogin() {
+      try {
+        await api('/auth/google/login', { method: 'POST' });
+        toast('Opened browser for Google Sign-In...');
+        const timer = setInterval(async () => {
+          const st = await api('/auth/google/status');
+          if (st.signed_in || st.flow_state === 'error') {
+            clearInterval(timer);
+            loadAuthStatus();
+            toast(st.signed_in ? `Signed in as ${st.email}!` : st.flow_error);
+          }
+        }, 1500);
+      } catch (e) { toast(e.message); }
+    }
+
+    async function initGoogleSheet() {
+      try {
+        const res = await api('/auth/google/init-sheet', { method: 'POST' });
+        toast('Google Sheet created & synced!');
+        loadAuthStatus();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function syncSheets() {
+      try {
+        const res = await api('/sync', { method: 'POST' });
+        toast(`Synced! Pushed ${res.pushed_sets} sets, ${res.pushed_marks} marks.`);
+        loadAll();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function googleLogout() {
+      await api('/auth/google/logout', { method: 'POST' });
+      toast('Signed out.');
+      loadAuthStatus();
+    }
+
+    async function loadSettings() {
+      const s = await api('/settings');
+      document.getElementById('setWatchRoots').value = (s.watch_roots || []).join(', ');
+      document.getElementById('setDownloadDir').value = s.download_dir || '';
+      document.getElementById('setQualityProfile').value = s.soulseek_quality_profile;
+      document.getElementById('setSlskUser').value = s.soulseek_username || '';
+      document.getElementById('setYtBrowser').value = s.youtube_cookies_from_browser || '';
+      document.getElementById('setAiEnabled').checked = !!s.ai_worker_enabled;
+      document.getElementById('setOllamaUrl').value = s.ai_worker_ollama_url || '';
+      document.getElementById('setOllamaModel').value = s.ai_worker_ollama_model || '';
+      document.getElementById('setSearxngUrl').value = s.ai_worker_searxng_url || '';
+    }
+
+    async function saveSettings() {
+      const roots = document.getElementById('setWatchRoots').value.split(',').map(s => s.trim()).filter(Boolean);
+      await api('/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          watch_roots: roots,
+          download_dir: document.getElementById('setDownloadDir').value,
+          spreadsheet_id: document.getElementById('setSpreadsheetId').value,
+          soulseek_quality_profile: document.getElementById('setQualityProfile').value,
+          soulseek_username: document.getElementById('setSlskUser').value,
+          soulseek_password: document.getElementById('setSlskPass').value || null,
+          youtube_cookies_from_browser: document.getElementById('setYtBrowser').value,
+          ai_worker_enabled: document.getElementById('setAiEnabled').checked,
+          ai_worker_ollama_url: document.getElementById('setOllamaUrl').value,
+          ai_worker_ollama_model: document.getElementById('setOllamaModel').value,
+          ai_worker_searxng_url: document.getElementById('setSearxngUrl').value,
+        }),
+      });
+      document.getElementById('setSlskPass').value = '';
+      toast('Settings saved!');
+    }
+
+    function escapeHtml(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+    function escapeJs(s) {
+      return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>

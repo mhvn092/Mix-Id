@@ -2,6 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
+import subprocess
+import threading
+import time
+import webbrowser
 from pathlib import Path
 from typing import Annotated
 
@@ -248,6 +253,25 @@ def sync() -> None:
 def serve() -> None:
     """Start the FastAPI companion engine + mDNS LAN server."""
     cfg = load_config()
+    uvicorn.run(create_app(cfg), host=cfg.server.host, port=cfg.server.port)
+
+
+@app.command("app")
+def launch_app() -> None:
+    """Start the companion engine and open Mix-ID in a standalone desktop app window."""
+    cfg = load_config()
+    url = f"http://127.0.0.1:{cfg.server.port}"
+
+    def _open_window() -> None:
+        time.sleep(1.0)
+        for browser in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"):
+            bin_path = shutil.which(browser)
+            if bin_path:
+                subprocess.Popen([bin_path, f"--app={url}"])
+                return
+        webbrowser.open(url)
+
+    threading.Thread(target=_open_window, daemon=True).start()
     uvicorn.run(create_app(cfg), host=cfg.server.host, port=cfg.server.port)
 
 

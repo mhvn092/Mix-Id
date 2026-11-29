@@ -1,0 +1,231 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/mix_models.dart';
+
+class EngineClient {
+  String baseUrl;
+  final http.Client _http;
+
+  EngineClient({this.baseUrl = 'http://127.0.0.1:8765', http.Client? client})
+      : _http = client ?? http.Client();
+
+  Uri _u(String path, [Map<String, String>? query]) =>
+      Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path)
+          .replace(queryParameters: query);
+
+  Future<bool> ping() async {
+    try {
+      final res = await _http.get(_u('/health')).timeout(const Duration(seconds: 3));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<MixSet>> listSets() async {
+    final res = await _http.get(_u('/sets'));
+    _ensureOk(res);
+    final list = jsonDecode(res.body) as List;
+    return list.map((e) => MixSet.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<MixSet> createSet({
+    required String title,
+    String artist = '',
+    String sourceUrl = '',
+  }) async {
+    final res = await _http.post(
+      _u('/sets'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'title': title, 'artist': artist, 'source_url': sourceUrl}),
+    );
+    _ensureOk(res);
+    return MixSet.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<MixSet> updateSetVerdict(
+    String setId,
+    String verdict, {
+    bool trashFile = false,
+  }) async {
+    final res = await _http.patch(
+      _u('/sets/$setId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'verdict': verdict, 'trash_file': trashFile}),
+    );
+    _ensureOk(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return MixSet.fromJson(body['set'] as Map<String, dynamic>);
+  }
+
+  Future<List<Mark>> listMarks({String? status}) async {
+    final res = await _http.get(
+      _u('/marks', status != null && status.isNotEmpty ? {'status': status} : null),
+    );
+    _ensureOk(res);
+    final list = jsonDecode(res.body) as List;
+    return list.map((e) {
+      final row = e as Map<String, dynamic>;
+      final rawCands = (row['candidates'] as List?) ?? const [];
+      final cands =
+          rawCands.map((c) => Candidate.fromJson(c as Map<String, dynamic>)).toList();
+      return Mark.fromJson(
+        row['mark'] as Map<String, dynamic>,
+        setTitle: (row['set_title'] ?? '') as String,
+        cands: cands,
+      );
+    }).toList();
+  }
+
+  Future<Mark> addMark(
+    String setId, {
+    required int startSec,
+    required String rawLabel,
+    required int rating,
+    String userNote = '',
+    String device = 'flutter',
+  }) async {
+    final res = await _http.post(
+      _u('/sets/$setId/marks'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'start_sec': startSec,
+        'raw_label': rawLabel,
+        'rating': rating,
+        'user_note': userNote,
+        'created_device': device,
+      }),
+    );
+    _ensureOk(res);
+    return Mark.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<void> resolveMark(String markId) async {
+    final res = await _http.post(_u('/marks/$markId/resolve'));
+    _ensureOk(res);
+  }
+
+  Future<void> queueMarkForAi(String markId) async {
+    final res = await _http.post(_u('/marks/$markId/queue-ai'));
+    _ensureOk(res);
+  }
+
+  Future<void> confirmMark(
+    String markId, {
+    required String artist,
+    required String title,
+    String mixName = '',
+    String trackKind = 'RELEASED',
+  }) async {
+    final res = await _http.post(
+      _u('/marks/$markId/confirm'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'artist': artist,
+        'title': title,
+        'mix_name': mixName,
+        'track_kind': trackKind,
+      }),
+    );
+    _ensureOk(res);
+  }
+
+  String snippetUrl(String markId, {int offsetSec = 0}) =>
+      _u('/marks/$markId/snippet', offsetSec != 0 ? {'offset_sec': '$offsetSec'} : null)
+          .toString();
+
+  Future<List<Track>> listTracks({String? downloadState}) async {
+    final res = await _http.get(
+      _u('/tracks', downloadState != null ? {'download_state': downloadState} : null),
+    );
+    _ensureOk(res);
+    final list = jsonDecode(res.body) as List;
+    return list.map((e) => Track.fromJson(e as Map<String, dynamic>)).toList();
+  }
+
+  Future<Map<String, dynamic>> scanWatchRoots() async {
+    final res = await _http.post(_u('/scan'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> exportSldl() async {
+    final res = await _http.post(_u('/soulseek/export'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> runSldl() async {
+    final res = await _http.post(_u('/soulseek/run'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  // --- In-App OAuth & Settings ---
+
+  Future<AuthStatus> getGoogleAuthStatus() async {
+    final res = await _http.get(_u('/auth/google/status'));
+    _ensureOk(res);
+    return AuthStatus.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<void> uploadClientSecrets(String jsonContent) async {
+    final res = await _http.post(
+      _u('/auth/google/client-secrets'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'json_content': jsonContent}),
+    );
+    _ensureOk(res);
+  }
+
+  Future<void> startGoogleLogin() async {
+    final res = await _http.post(_u('/auth/google/login'));
+    _ensureOk(res);
+  }
+
+  Future<void> logoutGoogle() async {
+    final res = await _http.post(_u('/auth/google/logout'));
+    _ensureOk(res);
+  }
+
+  Future<Map<String, dynamic>> initGoogleSheet() async {
+    final res = await _http.post(_u('/auth/google/init-sheet'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> syncWithEngine() async {
+    final res = await _http.post(_u('/sync'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<EngineSettings> getSettings() async {
+    final res = await _http.get(_u('/settings'));
+    _ensureOk(res);
+    return EngineSettings.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  Future<EngineSettings> updateSettings(Map<String, dynamic> patch) async {
+    final res = await _http.put(
+      _u('/settings'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode(patch),
+    );
+    _ensureOk(res);
+    return EngineSettings.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
+  void _ensureOk(http.Response res) {
+    if (res.statusCode >= 400) {
+      String msg = res.reasonPhrase ?? 'HTTP ${res.statusCode}';
+      try {
+        final j = jsonDecode(res.body);
+        if (j is Map && j['detail'] != null) msg = j['detail'].toString();
+      } catch (_) {}
+      throw Exception(msg);
+    }
+  }
+}

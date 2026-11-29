@@ -168,3 +168,92 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     cfg.apis.acoustid_api_key = get_secret("acoustid_api_key", cfg.apis.acoustid_api_key)
     cfg.apis.setlist_fm_api_key = get_secret("setlist_fm_api_key", cfg.apis.setlist_fm_api_key)
     return cfg
+
+
+def _toml_str(val: str) -> str:
+    escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _toml_bool(val: bool) -> str:
+    return "true" if val else "false"
+
+
+def save_config(cfg: AppConfig, config_path: Path | None = None) -> Path:
+    """Persist non-secret config to config.toml and secrets to OS keyring (or 0600 secrets.toml)."""
+    cfg_file = config_path or (cfg.project_root / "config.toml")
+    sec_file = cfg_file.parent / "secrets.toml"
+
+    roots_toml = ", ".join(_toml_str(r) for r in cfg.watch_roots)
+    lines = [
+        f"device_name = {_toml_str(cfg.device_name)}",
+        f"watch_roots = [{roots_toml}]",
+        f"favs_subdir = {_toml_str(cfg.favs_subdir)}",
+        f"download_dir = {_toml_str(cfg.download_dir)}",
+        f"data_dir = {_toml_str(cfg.data_dir)}",
+        "",
+        "[google]",
+        f"spreadsheet_id = {_toml_str(cfg.google.spreadsheet_id)}",
+        f"drive_snippets_folder_id = {_toml_str(cfg.google.drive_snippets_folder_id)}",
+        f"upload_drive_snippets = {_toml_bool(cfg.google.upload_drive_snippets)}",
+        f"client_secrets_file = {_toml_str(cfg.google.client_secrets_file)}",
+        "",
+        "[youtube]",
+        f"use_data_api = {_toml_bool(cfg.youtube.use_data_api)}",
+        f"cookies_from_browser = {_toml_str(cfg.youtube.cookies_from_browser)}",
+        f"cookies_file = {_toml_str(cfg.youtube.cookies_file)}",
+        "",
+        "[soulseek]",
+        f"quality_profile = {_toml_str(cfg.soulseek.quality_profile.value)}",
+        f"transcode_flac_to_mp3_320 = {_toml_bool(cfg.soulseek.transcode_flac_to_mp3_320)}",
+        f"length_tolerance_sec = {cfg.soulseek.length_tolerance_sec}",
+        f"sldl_binary = {_toml_str(cfg.soulseek.sldl_binary)}",
+        f"listen_port = {cfg.soulseek.listen_port}",
+        "",
+        "[ai_worker]",
+        f"enabled = {_toml_bool(cfg.ai_worker.enabled)}",
+        f"ollama_url = {_toml_str(cfg.ai_worker.ollama_url)}",
+        f"ollama_model = {_toml_str(cfg.ai_worker.ollama_model)}",
+        f"searxng_url = {_toml_str(cfg.ai_worker.searxng_url)}",
+        f"poll_interval_sec = {cfg.ai_worker.poll_interval_sec}",
+        "",
+        "[server]",
+        f"host = {_toml_str(cfg.server.host)}",
+        f"port = {cfg.server.port}",
+        f"enable_mdns = {_toml_bool(cfg.server.enable_mdns)}",
+        "",
+    ]
+    cfg_file.write_text("\n".join(lines), encoding="utf-8")
+
+    # Persist secrets into OS keyring first, and also mirror to 0600 secrets.toml if keyring fails
+    secret_pairs = {
+        "youtube_api_key": cfg.google.youtube_api_key,
+        "soulseek_username": cfg.soulseek.username,
+        "soulseek_password": cfg.soulseek.password,
+        "acoustid_api_key": cfg.apis.acoustid_api_key,
+        "setlist_fm_api_key": cfg.apis.setlist_fm_api_key,
+    }
+    keyring_ok = True
+    for k, v in secret_pairs.items():
+        if v and not set_secret(k, v):
+            keyring_ok = False
+
+    if not keyring_ok or sec_file.exists():
+        sec_lines = [
+            "[google]",
+            f"youtube_api_key = {_toml_str(cfg.google.youtube_api_key)}",
+            "",
+            "[soulseek]",
+            f"username = {_toml_str(cfg.soulseek.username)}",
+            f"password = {_toml_str(cfg.soulseek.password)}",
+            f"listen_port = {cfg.soulseek.listen_port}",
+            "",
+            "[apis]",
+            f"acoustid_api_key = {_toml_str(cfg.apis.acoustid_api_key)}",
+            f"setlist_fm_api_key = {_toml_str(cfg.apis.setlist_fm_api_key)}",
+            f"one_thousand_one_tl_cookie = {_toml_str(cfg.apis.one_thousand_one_tl_cookie)}",
+            "",
+        ]
+        sec_file.write_text("\n".join(sec_lines), encoding="utf-8")
+        sec_file.chmod(0o600)
+    return cfg_file

@@ -1,21 +1,25 @@
 from __future__ import annotations
 
+import json
 import socket
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from zeroconf import ServiceInfo, Zeroconf
 
-from mix_id_engine.config import AppConfig, load_config
+from mix_id_engine.config import AppConfig, load_config, save_config
 from mix_id_engine.db import MixDatabase
 from mix_id_engine.models import (
     DownloadState,
     Mark,
     MarkStatus,
     MixSet,
+    QualityProfile,
     SetVerdict,
     TrackKind,
     utc_now_iso,
@@ -23,13 +27,28 @@ from mix_id_engine.models import (
 from mix_id_engine.pipeline.runner import resolve_mark_stages_0_to_3
 from mix_id_engine.pipeline.slicer import slice_snippet
 from mix_id_engine.scanner import scan_watch_roots
-from mix_id_engine.sheets_sync import GoogleSheetsSync, load_or_login_google_credentials
+from mix_id_engine.sheets_sync import (
+    GoogleSheetsSync,
+    OAuthFlowManager,
+    get_authenticated_email,
+    load_or_login_google_credentials,
+)
+from mix_id_engine.soulseek import export_soulseek_csv, run_sldl_batch
+from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
 
 
 class CreateSetRequest(BaseModel):
     title: str
     artist: str = ""
     source_url: str = ""
+
+
+class UpdateSetRequest(BaseModel):
+    verdict: SetVerdict | None = None
+    no_download_set: bool | None = None
+    last_position_sec: int | None = None
+    trash_file: bool = False
+    force_trash: bool = False
 
 
 class CreateMarkRequest(BaseModel):
@@ -49,6 +68,56 @@ class ConfirmMarkRequest(BaseModel):
     skip_download: bool = False
 
 
+class ClientSecretsRequest(BaseModel):
+    json_content: str
+
+
+class UpdateSettingsRequest(BaseModel):
+    device_name: str | None = None
+    watch_roots: list[str] | None = None
+    favs_subdir: str | None = None
+    download_dir: str | None = None
+    spreadsheet_id: str | None = None
+    upload_drive_snippets: bool | None = None
+    youtube_use_data_api: bool | None = None
+    youtube_cookies_from_browser: str | None = None
+    youtube_api_key: str | None = None
+    soulseek_quality_profile: QualityProfile | None = None
+    soulseek_transcode_flac_to_mp3_320: bool | None = None
+    soulseek_username: str | None = None
+    soulseek_password: str | None = None
+    ai_worker_enabled: bool | None = None
+    ai_worker_ollama_url: str | None = None
+    ai_worker_ollama_model: str | None = None
+    ai_worker_searxng_url: str | None = None
+    acoustid_api_key: str | None = None
+    setlist_fm_api_key: str | None = None
+
+
+class SettingsResponse(BaseModel):
+    device_name: str
+    watch_roots: list[str] = Field(default_factory=list)
+    favs_subdir: str
+    download_dir: str
+    spreadsheet_id: str
+    drive_snippets_folder_id: str
+    upload_drive_snippets: bool
+    has_client_secrets: bool
+    youtube_use_data_api: bool
+    youtube_cookies_from_browser: str
+    has_youtube_api_key: bool
+    soulseek_quality_profile: QualityProfile
+    soulseek_transcode_flac_to_mp3_320: bool
+    soulseek_username: str
+    has_soulseek_password: bool
+    ai_worker_enabled: bool
+    ai_worker_ollama_url: str
+    ai_worker_ollama_model: str
+    ai_worker_searxng_url: str
+    has_acoustid_api_key: bool
+    has_setlist_fm_api_key: bool
+
+
 def _get_lan_ip() -> str:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -61,6 +130,7 @@ def _get_lan_ip() -> str:
 def create_app(cfg: AppConfig | None = None) -> FastAPI:
     app_cfg = cfg or load_config()
     db = MixDatabase(app_cfg.db_path)
+    oauth_mgr = OAuthFlowManager()
     zc_holder: dict[str, object] = {}
 
     @asynccontextmanager
@@ -90,10 +160,164 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         db.close()
 
     app = FastAPI(title="Mix-ID Companion Engine", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/")
+    def root_ui() -> FileResponse:
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
 
     @app.get("/health")
     def health() -> dict[str, object]:
         return {"status": "ok", "device": app_cfg.device_name, "stats": db.stats()}
+
+    # --- In-App Google OAuth & Sheet Provisioning ---
+
+    @app.get("/auth/google/status")
+    def google_auth_status() -> dict[str, object]:
+        creds = load_or_login_google_credentials(app_cfg, interactive=False)
+        signed_in = creds is not None and creds.valid
+        email = get_authenticated_email(creds) if signed_in and creds else ""
+        sid = app_cfg.google.spreadsheet_id
+        return {
+            "signed_in": signed_in,
+            "flow_state": "authenticated" if signed_in else oauth_mgr.state,
+            "flow_error": oauth_mgr.error,
+            "has_client_secrets": app_cfg.resolved_client_secrets_file.exists(),
+            "email": email,
+            "spreadsheet_id": sid,
+            "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{sid}/edit" if sid else "",
+        }
+
+    @app.post("/auth/google/client-secrets")
+    def upload_client_secrets(req: ClientSecretsRequest) -> dict[str, object]:
+        try:
+            parsed = json.loads(req.json_content)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid JSON: {exc}") from exc
+        if not isinstance(parsed, dict) or not (
+            "installed" in parsed or "web" in parsed
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="JSON must be a Google OAuth client_secret.json ('installed' or 'web').",
+            )
+        dest = app_cfg.resolved_client_secrets_file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(req.json_content, encoding="utf-8")
+        dest.chmod(0o600)
+        oauth_mgr.reset()
+        return {"saved": True, "path": str(dest)}
+
+    @app.post("/auth/google/login")
+    def google_auth_login() -> dict[str, str]:
+        state = oauth_mgr.start_login(app_cfg)
+        if state == "error":
+            raise HTTPException(status_code=400, detail=oauth_mgr.error)
+        return {"flow_state": state}
+
+    @app.post("/auth/google/logout")
+    def google_auth_logout() -> dict[str, bool]:
+        app_cfg.token_path.unlink(missing_ok=True)
+        oauth_mgr.reset()
+        return {"signed_in": False}
+
+    @app.post("/auth/google/init-sheet")
+    def init_google_sheet() -> dict[str, object]:
+        creds = load_or_login_google_credentials(app_cfg, interactive=False)
+        if not creds:
+            raise HTTPException(status_code=401, detail="Sign in with Google first.")
+        syncer = GoogleSheetsSync(app_cfg, creds)
+        sid, folder_id = syncer.ensure_workbook_and_drive_folder()
+        save_config(app_cfg)
+        sync_res = syncer.sync_all(db)
+        return {
+            "spreadsheet_id": sid,
+            "drive_snippets_folder_id": folder_id,
+            "spreadsheet_url": f"https://docs.google.com/spreadsheets/d/{sid}/edit",
+            "sync": sync_res,
+        }
+
+    # --- In-App Settings ---
+
+    def _build_settings_response() -> SettingsResponse:
+        return SettingsResponse(
+            device_name=app_cfg.device_name,
+            watch_roots=app_cfg.watch_roots,
+            favs_subdir=app_cfg.favs_subdir,
+            download_dir=app_cfg.download_dir,
+            spreadsheet_id=app_cfg.google.spreadsheet_id,
+            drive_snippets_folder_id=app_cfg.google.drive_snippets_folder_id,
+            upload_drive_snippets=app_cfg.google.upload_drive_snippets,
+            has_client_secrets=app_cfg.resolved_client_secrets_file.exists(),
+            youtube_use_data_api=app_cfg.youtube.use_data_api,
+            youtube_cookies_from_browser=app_cfg.youtube.cookies_from_browser,
+            has_youtube_api_key=bool(app_cfg.google.youtube_api_key),
+            soulseek_quality_profile=app_cfg.soulseek.quality_profile,
+            soulseek_transcode_flac_to_mp3_320=app_cfg.soulseek.transcode_flac_to_mp3_320,
+            soulseek_username=app_cfg.soulseek.username,
+            has_soulseek_password=bool(app_cfg.soulseek.password),
+            ai_worker_enabled=app_cfg.ai_worker.enabled,
+            ai_worker_ollama_url=app_cfg.ai_worker.ollama_url,
+            ai_worker_ollama_model=app_cfg.ai_worker.ollama_model,
+            ai_worker_searxng_url=app_cfg.ai_worker.searxng_url,
+            has_acoustid_api_key=bool(app_cfg.apis.acoustid_api_key),
+            has_setlist_fm_api_key=bool(app_cfg.apis.setlist_fm_api_key),
+        )
+
+    @app.get("/settings")
+    def get_settings() -> SettingsResponse:
+        return _build_settings_response()
+
+    @app.put("/settings")
+    def update_settings(req: UpdateSettingsRequest) -> SettingsResponse:
+        if req.device_name is not None:
+            app_cfg.device_name = req.device_name
+        if req.watch_roots is not None:
+            app_cfg.watch_roots = req.watch_roots
+        if req.favs_subdir is not None:
+            app_cfg.favs_subdir = req.favs_subdir
+        if req.download_dir is not None:
+            app_cfg.download_dir = req.download_dir
+        if req.spreadsheet_id is not None:
+            app_cfg.google.spreadsheet_id = req.spreadsheet_id.strip()
+        if req.upload_drive_snippets is not None:
+            app_cfg.google.upload_drive_snippets = req.upload_drive_snippets
+        if req.youtube_use_data_api is not None:
+            app_cfg.youtube.use_data_api = req.youtube_use_data_api
+        if req.youtube_cookies_from_browser is not None:
+            app_cfg.youtube.cookies_from_browser = req.youtube_cookies_from_browser
+        if req.youtube_api_key is not None and req.youtube_api_key != "":
+            app_cfg.google.youtube_api_key = req.youtube_api_key
+        if req.soulseek_quality_profile is not None:
+            app_cfg.soulseek.quality_profile = req.soulseek_quality_profile
+        if req.soulseek_transcode_flac_to_mp3_320 is not None:
+            app_cfg.soulseek.transcode_flac_to_mp3_320 = req.soulseek_transcode_flac_to_mp3_320
+        if req.soulseek_username is not None:
+            app_cfg.soulseek.username = req.soulseek_username
+        if req.soulseek_password is not None and req.soulseek_password != "":
+            app_cfg.soulseek.password = req.soulseek_password
+        if req.ai_worker_enabled is not None:
+            app_cfg.ai_worker.enabled = req.ai_worker_enabled
+        if req.ai_worker_ollama_url is not None:
+            app_cfg.ai_worker.ollama_url = req.ai_worker_ollama_url
+        if req.ai_worker_ollama_model is not None:
+            app_cfg.ai_worker.ollama_model = req.ai_worker_ollama_model
+        if req.ai_worker_searxng_url is not None:
+            app_cfg.ai_worker.searxng_url = req.ai_worker_searxng_url
+        if req.acoustid_api_key is not None and req.acoustid_api_key != "":
+            app_cfg.apis.acoustid_api_key = req.acoustid_api_key
+        if req.setlist_fm_api_key is not None and req.setlist_fm_api_key != "":
+            app_cfg.apis.setlist_fm_api_key = req.setlist_fm_api_key
+
+        save_config(app_cfg)
+        return _build_settings_response()
+
+    # --- Sets & Triage ---
 
     @app.get("/sets")
     def list_sets(verdict: SetVerdict | None = None) -> list[MixSet]:
@@ -110,11 +334,64 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         s = db.get_set(set_id)
         if not s:
             raise HTTPException(status_code=404, detail="Set not found")
+        marks = db.list_marks(set_id=set_id)
+        enriched = [
+            {
+                "mark": m,
+                "candidates": db.list_candidates(m.mark_id),
+            }
+            for m in marks
+        ]
         return {
             "set": s,
-            "marks": db.list_marks(set_id=set_id),
+            "marks": marks,
+            "marks_with_candidates": enriched,
             "tracklist": db.get_set_tracklist(set_id),
         }
+
+    @app.patch("/sets/{set_id}")
+    def update_set(set_id: str, req: UpdateSetRequest) -> dict[str, object]:
+        s = db.get_set(set_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="Set not found")
+        updates: dict[str, Any] = {"updated_at": utc_now_iso()}
+        if req.verdict is not None:
+            updates["verdict"] = req.verdict
+        if req.no_download_set is not None:
+            updates["no_download_set"] = req.no_download_set
+        if req.last_position_sec is not None:
+            updates["last_position_sec"] = req.last_position_sec
+
+        updated = s.model_copy(update=updates)
+        db.upsert_set(updated)
+
+        triage_note = ""
+        if req.verdict == SetVerdict.AMAZING:
+            moved = move_amazing_set_to_favs(app_cfg, db, set_id)
+            if moved:
+                triage_note = f"Moved to {moved}"
+        elif req.trash_file and (req.verdict == SetVerdict.DELETE or updated.verdict == SetVerdict.DELETE):
+            ok, msg = safe_trash_deleted_set(db, set_id, force=req.force_trash)
+            if not ok:
+                raise HTTPException(status_code=409, detail=msg)
+            triage_note = msg
+
+        return {"set": db.get_set(set_id), "triage_note": triage_note}
+
+    # --- Marks, Identification & A/B Snippets ---
+
+    @app.get("/marks")
+    def list_marks_enriched(status: MarkStatus | None = None) -> list[dict[str, object]]:
+        marks = db.list_marks(status=status)
+        set_titles = {s.set_id: s.title for s in db.list_sets()}
+        return [
+            {
+                "mark": m,
+                "set_title": set_titles.get(m.set_id, ""),
+                "candidates": db.list_candidates(m.mark_id),
+            }
+            for m in marks
+        ]
 
     @app.post("/sets/{set_id}/marks")
     def add_mark(set_id: str, req: CreateMarkRequest) -> Mark:
@@ -142,6 +419,17 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Parent set not found")
         cands = await resolve_mark_stages_0_to_3(app_cfg, db, s, m)
         return {"mark": db.get_mark(mark_id), "candidates": cands}
+
+    @app.post("/marks/{mark_id}/queue-ai")
+    def queue_mark_for_ai(mark_id: str) -> Mark:
+        m = db.get_mark(mark_id)
+        if not m:
+            raise HTTPException(status_code=404, detail="Mark not found")
+        updated = m.model_copy(
+            update={"status": MarkStatus.AI_QUEUED, "updated_at": utc_now_iso()}
+        )
+        db.upsert_mark(updated)
+        return updated
 
     @app.post("/marks/{mark_id}/confirm")
     def confirm_mark(mark_id: str, req: ConfirmMarkRequest) -> dict[str, object]:
@@ -197,9 +485,21 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             )
         return FileResponse(path=opus_path, media_type="audio/ogg")
 
+    # --- Tracks & Soulseek ---
+
     @app.get("/tracks")
     def list_tracks(download_state: DownloadState | None = None):
         return db.list_tracks(download_state=download_state)
+
+    @app.post("/soulseek/export")
+    def export_soulseek() -> dict[str, object]:
+        out_csv = app_cfg.resolved_data_dir / "sldl_queue.csv"
+        tracks = export_soulseek_csv(db, out_csv)
+        return {"exported": len(tracks), "csv_path": str(out_csv)}
+
+    @app.post("/soulseek/run")
+    def run_soulseek() -> dict[str, int]:
+        return run_sldl_batch(app_cfg, db)
 
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:
