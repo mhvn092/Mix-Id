@@ -1,0 +1,34 @@
+# Runtime & user data (never commit local DBs, snippets, or exports)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.opus
+*.wav
+
+# Secrets & local configuration
+config.toml
+secrets.toml
+*client_secret*.json
+*token*.json
+*cookies*.txt
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Flutter (Milestone 2)
+apps/flutter_client/build/
+apps/flutter_client/.dart_tool/
+apps/flutter_client/.packages
+
+# OS
+.DS_Store
+Thumbs.db

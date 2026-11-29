@@ -1,0 +1,37 @@
+# Copy to config.toml and customize per machine (Linux or Windows)
+
+device_name = "linux-desk"
+watch_roots = ["/mnt/ssd/Mixes"]
+favs_subdir = "Favs"
+download_dir = "/mnt/ssd/Mixes/Downloaded_Tracks"
+data_dir = "./data"
+
+[google]
+spreadsheet_id = ""
+drive_snippets_folder_id = ""
+upload_drive_snippets = true
+client_secrets_file = "./data/client_secret.json"
+
+[youtube]
+use_data_api = true
+cookies_from_browser = ""   # e.g. "chrome" or "firefox" for yt-dlp fallback under VPN
+cookies_file = ""
+
+[soulseek]
+quality_profile = "320_256_preferred"  # 320_256_preferred | flac_preferred | 320_strict
+transcode_flac_to_mp3_320 = false
+length_tolerance_sec = 15
+sldl_binary = "sldl"
+
+[ai_worker]
+# Enable only on Windows (where Ollama + SearXNG run locally)
+enabled = false
+ollama_url = "http://localhost:11434"
+ollama_model = "qwen2.5:14b"
+searxng_url = "http://localhost:8080"
+poll_interval_sec = 60
+
+[server]
+host = "0.0.0.0"
+port = 8765
+enable_mdns = true
