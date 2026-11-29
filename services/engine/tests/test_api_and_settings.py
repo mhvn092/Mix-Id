@@ -97,3 +97,30 @@ def test_safe_delete_guard_returns_409_via_api(tmp_path: Path) -> None:
         # Nonexistent candidate preview returns 404
         r_prev = client.get("/candidates/nonexistent-id/preview")
         assert r_prev.status_code == 404
+
+        # Enriched sets endpoint includes counts and ready_to_archive
+        r_enr = client.get("/sets/enriched")
+        assert r_enr.status_code == 200
+        assert r_enr.json()[0]["marks_count"] == 1
+        assert r_enr.json()[0]["pending_count"] == 1
+
+        # Selective folder preview & import
+        extra_file = tmp_path / "Mixes" / "new_mix.mp4"
+        extra_file.write_bytes(b"new_mix_bytes")
+        r_scan_prev = client.post("/scan/preview", json={"folder": str(tmp_path / "Mixes")})
+        assert r_scan_prev.status_code == 200
+        items = {it["filename"]: it for it in r_scan_prev.json()["items"]}
+        assert items["set.mp4"]["already_imported"] is True
+        assert items["new_mix.mp4"]["already_imported"] is False
+
+        r_imp = client.post(
+            "/scan/import",
+            json={"root": str(tmp_path / "Mixes"), "paths": [str(extra_file)]},
+        )
+        assert r_imp.status_code == 200
+        assert r_imp.json()["created_sets"] == 1
+
+        # Archive verdict support
+        r_arch = client.patch(f"/sets/{s.set_id}", json={"verdict": "ARCHIVED"})
+        assert r_arch.status_code == 200
+        assert r_arch.json()["set"]["verdict"] == "ARCHIVED"

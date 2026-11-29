@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from contextlib import asynccontextmanager
@@ -24,12 +25,19 @@ from mix_id_engine.models import (
     QualityProfile,
     SetVerdict,
     TrackKind,
+    TracklistStatus,
     utc_now_iso,
 )
+from mix_id_engine.parser import extract_youtube_id
 from mix_id_engine.pipeline.previews import fetch_preview
 from mix_id_engine.pipeline.runner import resolve_mark_stages_0_to_3
+from mix_id_engine.pipeline.scrapers_stage import search_mixes_wiki, search_setlist_fm
 from mix_id_engine.pipeline.slicer import slice_snippet
-from mix_id_engine.scanner import scan_watch_roots
+from mix_id_engine.pipeline.youtube_stage import (
+    fetch_youtube_cues_with_status,
+    fetch_youtube_metadata_for_url,
+)
+from mix_id_engine.scanner import import_selected_files, preview_folder, scan_watch_roots
 from mix_id_engine.sheets_sync import (
     GoogleSheetsSync,
     OAuthFlowManager,
@@ -44,6 +52,20 @@ class CreateSetRequest(BaseModel):
     title: str
     artist: str = ""
     source_url: str = ""
+
+
+class SetFromUrlRequest(BaseModel):
+    url: str
+    title: str = ""
+
+
+class ScanPreviewRequest(BaseModel):
+    folder: str = ""
+
+
+class ScanImportRequest(BaseModel):
+    root: str
+    paths: list[str] = Field(default_factory=list)
 
 
 class UpdateSetRequest(BaseModel):
@@ -326,11 +348,86 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     def list_sets(verdict: SetVerdict | None = None) -> list[MixSet]:
         return db.list_sets(verdict=verdict)
 
+    @app.get("/sets/enriched")
+    def list_sets_enriched() -> list[dict[str, object]]:
+        return db.list_sets_enriched()
+
     @app.post("/sets")
     def create_set(req: CreateSetRequest) -> MixSet:
-        s = MixSet(title=req.title, artist=req.artist, source_url=req.source_url)
+        yt_id = extract_youtube_id(req.source_url)
+        s = MixSet(title=req.title, artist=req.artist, source_url=req.source_url, youtube_id=yt_id)
         db.upsert_set(s)
         return s
+
+    @app.post("/sets/from-url")
+    async def create_set_from_url(req: SetFromUrlRequest) -> dict[str, object]:
+        yt_id = extract_youtube_id(req.url)
+        meta: dict[str, object] = {}
+        extract_error = ""
+        try:
+            meta = await asyncio.to_thread(fetch_youtube_metadata_for_url, app_cfg, req.url, yt_id)
+        except Exception as exc:
+            extract_error = str(exc)
+
+        title = req.title.strip() or str(meta.get("title") or req.url)
+        artist = str(meta.get("artist") or "")
+        dur = int(meta.get("duration_sec") or 0)
+        s = MixSet(
+            title=title,
+            artist=artist,
+            source_url=req.url,
+            youtube_id=yt_id,
+            duration_sec=dur,
+        )
+        db.upsert_set(s)
+        cues = []
+        if yt_id or req.url:
+            cues, _ = await asyncio.to_thread(
+                fetch_youtube_cues_with_status, app_cfg, s.set_id, yt_id, req.url
+            )
+            if cues:
+                db.replace_set_tracklist(s.set_id, cues)
+                s = s.model_copy(
+                    update={
+                        "tracklist_status": TracklistStatus.COMPLETE,
+                        "tracklist_source_url": req.url,
+                    }
+                )
+                db.upsert_set(s)
+        return {"set": s, "cues_found": len(cues), "extract_error": extract_error}
+
+    @app.post("/sets/{set_id}/extract-tracklist")
+    async def extract_set_tracklist(set_id: str) -> dict[str, object]:
+        s = db.get_set(set_id)
+        if not s:
+            raise HTTPException(status_code=404, detail="Set not found")
+        cues, yt_err = await asyncio.to_thread(
+            fetch_youtube_cues_with_status, app_cfg, s.set_id, s.youtube_id, s.source_url
+        )
+        source_used = s.source_url
+        if not cues:
+            cues = await search_mixes_wiki(s.set_id, s.title)
+            if not cues and s.artist:
+                cues = await search_setlist_fm(app_cfg, s.set_id, s.artist)
+            if cues:
+                source_used = cues[0].source_url
+        if cues:
+            db.replace_set_tracklist(s.set_id, cues)
+            db.upsert_set(
+                s.model_copy(
+                    update={
+                        "tracklist_status": TracklistStatus.COMPLETE,
+                        "tracklist_source_url": source_used,
+                        "updated_at": utc_now_iso(),
+                    }
+                )
+            )
+        return {
+            "cues_found": len(cues),
+            "youtube_network_error": yt_err,
+            "has_youtube_api_key": bool(app_cfg.google.youtube_api_key),
+            "tracklist": cues,
+        }
 
     @app.get("/sets/{set_id}")
     def get_set(set_id: str) -> dict[str, object]:
@@ -551,6 +648,20 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:
         return scan_watch_roots(db, app_cfg.watch_roots, app_cfg.favs_subdir)
+
+    @app.post("/scan/preview")
+    def scan_preview(req: ScanPreviewRequest) -> dict[str, object]:
+        folder = req.folder.strip() or (
+            app_cfg.watch_roots[0] if app_cfg.watch_roots else "/mnt/ssd/Mixes"
+        )
+        if not Path(folder).expanduser().exists():
+            raise HTTPException(status_code=404, detail=f"Folder not found: {folder}")
+        items = preview_folder(db, folder, app_cfg.favs_subdir)
+        return {"folder": folder, "items": items}
+
+    @app.post("/scan/import")
+    def scan_import(req: ScanImportRequest) -> dict[str, int]:
+        return import_selected_files(db, req.root, req.paths, app_cfg.favs_subdir)
 
     @app.post("/sync")
     def trigger_sync() -> dict[str, int]:

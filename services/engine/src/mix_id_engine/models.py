@@ -39,6 +39,7 @@ class SetVerdict(StrEnum):
     AMAZING = "AMAZING"
     DELETE = "DELETE"
     DELETED = "DELETED"
+    ARCHIVED = "ARCHIVED"
 
 
 class TracklistStatus(StrEnum):

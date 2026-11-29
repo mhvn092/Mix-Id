@@ -3,7 +3,7 @@
   "title": "Mix-ID Canonical 5-Tab Google Sheets Schema",
   "version": "1.0.0",
   "enums": {
-    "SetVerdict": ["LISTENING", "INCOMPLETE", "KEEP", "AMAZING", "DELETE", "DELETED"],
+    "SetVerdict": ["LISTENING", "INCOMPLETE", "KEEP", "AMAZING", "DELETE", "DELETED", "ARCHIVED"],
     "TracklistStatus": ["NONE", "PARTIAL", "COMPLETE", "NOT_FOUND"],
     "MarkStatus": [
       "PENDING",

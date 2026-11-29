@@ -736,6 +736,60 @@ class MixDatabase:
             self.conn.execute(f"UPDATE {table} SET dirty = 0")
         self.conn.commit()
 
+    def list_sets_enriched(self) -> list[dict[str, Any]]:
+        """Return all sets along with mark/download progress metrics for UI tabs."""
+        sets = self.list_sets()
+        rows = self.conn.execute(
+            """
+            SELECT
+                m.set_id,
+                COUNT(*) AS total,
+                SUM(CASE WHEN m.status IN ('CONFIRMED','MASHUP_CONFIRMED','UNRELEASED_ID') THEN 1 ELSE 0 END) AS done_cnt,
+                SUM(CASE WHEN m.status IN ('PENDING','AI_QUEUED','UNIDENTIFIED') THEN 1 ELSE 0 END) AS pending_cnt,
+                SUM(CASE WHEN m.status = 'NEEDS_REVIEW' THEN 1 ELSE 0 END) AS review_cnt,
+                SUM(
+                    CASE WHEN m.rating >= 2 AND (
+                        t.track_id IS NULL OR t.download_state NOT IN ('DOWNLOADED','SNIPPET_ARCHIVED','SKIPPED')
+                    ) THEN 1 ELSE 0 END
+                ) AS undownloaded_cnt
+            FROM marks m
+            LEFT JOIN tracks t ON t.track_id = m.confirmed_track_id
+            GROUP BY m.set_id
+            """
+        ).fetchall()
+        by_set = {r["set_id"]: dict(r) for r in rows}
+        cues_rows = self.conn.execute(
+            "SELECT set_id, COUNT(*) AS cnt FROM set_tracklists GROUP BY set_id"
+        ).fetchall()
+        cues_by_set = {r["set_id"]: r["cnt"] for r in cues_rows}
+
+        result: list[dict[str, Any]] = []
+        for s in sets:
+            m = by_set.get(s.set_id, {})
+            total = int(m.get("total") or 0)
+            pending = int(m.get("pending_cnt") or 0)
+            review = int(m.get("review_cnt") or 0)
+            undl = int(m.get("undownloaded_cnt") or 0)
+            ready = (
+                s.verdict in {SetVerdict.KEEP, SetVerdict.AMAZING, SetVerdict.DELETE}
+                and pending == 0
+                and review == 0
+                and (s.no_download_set or undl == 0)
+            )
+            result.append(
+                {
+                    "set": s,
+                    "marks_count": total,
+                    "confirmed_count": int(m.get("done_cnt") or 0),
+                    "pending_count": pending,
+                    "needs_review_count": review,
+                    "undownloaded_count": 0 if s.no_download_set else undl,
+                    "cues_count": int(cues_by_set.get(s.set_id) or 0),
+                    "ready_to_archive": ready,
+                }
+            )
+        return result
+
     def stats(self) -> dict[str, Any]:
         c = self.conn
         return {

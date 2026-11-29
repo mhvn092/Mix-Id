@@ -20,7 +20,7 @@ from mix_id_engine.pipeline.previews import fetch_preview
 from mix_id_engine.pipeline.scrapers_stage import search_mixes_wiki, search_setlist_fm
 from mix_id_engine.pipeline.slicer import compute_probe_windows, slice_snippet
 from mix_id_engine.pipeline.youtube_stage import (
-    fetch_youtube_cues,
+    fetch_youtube_cues_with_status,
     resolve_cues_with_transition_window,
 )
 
@@ -35,10 +35,11 @@ async def resolve_mark_stages_0_to_3(
     cues = db.get_set_tracklist(mix.set_id)
 
     if not cues and mix.tracklist_status != TracklistStatus.NOT_FOUND:
+        yt_net_err = False
         # Stage 1: Origin YouTube API / yt-dlp
         if mix.youtube_id or mix.source_url:
-            cues = await asyncio.to_thread(
-                fetch_youtube_cues, cfg, mix.set_id, mix.youtube_id, mix.source_url
+            cues, yt_net_err = await asyncio.to_thread(
+                fetch_youtube_cues_with_status, cfg, mix.set_id, mix.youtube_id, mix.source_url
             )
             if cues:
                 db.replace_set_tracklist(mix.set_id, cues)
@@ -68,7 +69,7 @@ async def resolve_mark_stages_0_to_3(
                         }
                     )
                 )
-            else:
+            elif not yt_net_err:
                 db.upsert_set(
                     mix.model_copy(
                         update={

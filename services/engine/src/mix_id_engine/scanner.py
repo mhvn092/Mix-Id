@@ -188,6 +188,162 @@ def _best_title_match(db: MixDatabase, candidate_title: str, duration_sec: int) 
     return best_set
 
 
+def _import_media_file(
+    db: MixDatabase,
+    root: Path,
+    path: Path,
+    favs_subdir: str = "Favs",
+) -> str:
+    """Import or link a single media file. Returns 'skipped' | 'linked' | 'created'."""
+    stat = path.stat()
+    existing_df = db.get_device_file_by_uri(str(path))
+    if (
+        existing_df
+        and existing_df.file_size == stat.st_size
+        and existing_df.mtime_ns == stat.st_mtime_ns
+    ):
+        return "skipped"
+
+    fast_hash = compute_fast_hash(path)
+    probe = probe_media_file(path)
+    try:
+        rel_path = str(path.relative_to(root))
+    except ValueError:
+        rel_path = path.name
+    in_favs = rel_path.startswith(f"{favs_subdir}/") or rel_path.startswith(f"{favs_subdir}\\")
+
+    # 3-Tier Set-to-File Linker
+    matched = db.find_set_by_fast_hash(fast_hash)
+    if not matched and probe.youtube_id:
+        yt_match = db.find_set_by_youtube_id(probe.youtube_id)
+        if yt_match and (
+            yt_match.duration_sec == 0
+            or probe.duration_sec == 0
+            or abs(yt_match.duration_sec - probe.duration_sec) <= 5
+        ):
+            matched = yt_match
+    if not matched:
+        matched = _best_title_match(db, probe.title or path.stem, probe.duration_sec)
+
+    now = utc_now_iso()
+    status = "linked" if matched else "created"
+    if matched:
+        new_verdict = matched.verdict
+        if in_favs and new_verdict in {SetVerdict.LISTENING, SetVerdict.KEEP}:
+            new_verdict = SetVerdict.AMAZING
+        updated = matched.model_copy(
+            update={
+                "fast_hash": fast_hash,
+                "local_rel_path": rel_path,
+                "duration_sec": matched.duration_sec or probe.duration_sec,
+                "source_url": matched.source_url or probe.source_url,
+                "youtube_id": matched.youtube_id or probe.youtube_id,
+                "verdict": new_verdict,
+                "updated_at": now,
+            }
+        )
+        db.upsert_set(updated)
+        target_set = updated
+    else:
+        target_set = MixSet(
+            title=probe.title or clean_text(path.stem),
+            artist=probe.artist,
+            source_url=probe.source_url,
+            youtube_id=probe.youtube_id,
+            fast_hash=fast_hash,
+            local_rel_path=rel_path,
+            duration_sec=probe.duration_sec,
+            verdict=SetVerdict.AMAZING if in_favs else SetVerdict.LISTENING,
+            tracklist_status=TracklistStatus.COMPLETE if probe.cues else TracklistStatus.NONE,
+            tracklist_source_url=probe.source_url if probe.cues else "",
+            created_at=now,
+            updated_at=now,
+        )
+        db.upsert_set(target_set)
+
+    db.upsert_device_file(
+        DeviceFile(
+            set_id=target_set.set_id,
+            local_uri=str(path),
+            file_size=stat.st_size,
+            mtime_ns=stat.st_mtime_ns,
+            fast_hash=fast_hash,
+        )
+    )
+
+    if probe.cues and not db.get_set_tracklist(target_set.set_id):
+        cue_objs: list[SetTracklistCue] = []
+        for idx, (c_start, c_end, raw_entry) in enumerate(probe.cues):
+            parsed = classify_and_parse_credit(raw_entry)
+            cue_objs.append(
+                SetTracklistCue(
+                    set_id=target_set.set_id,
+                    cue_index=idx,
+                    cue_start_sec=c_start,
+                    cue_end_sec=c_end,
+                    raw_entry=raw_entry,
+                    parsed_artist=parsed.artist,
+                    parsed_title=parsed.title,
+                    track_kind=parsed.track_kind,
+                    is_overlay_w=parsed.is_overlay_w,
+                    source_url=probe.source_url,
+                )
+            )
+        db.replace_set_tracklist(target_set.set_id, cue_objs)
+
+    return status
+
+
+def preview_folder(
+    db: MixDatabase, folder_path: str, favs_subdir: str = "Favs"
+) -> list[dict[str, object]]:
+    """Inspect a folder without modifying the DB so the user can choose which files to import."""
+    root = Path(folder_path).expanduser().resolve()
+    items: list[dict[str, object]] = []
+    for path in _iter_media_files(root):
+        stat = path.stat()
+        rel_path = str(path.relative_to(root))
+        in_favs = rel_path.startswith(f"{favs_subdir}/") or rel_path.startswith(f"{favs_subdir}\\")
+        existing_df = db.get_device_file_by_uri(str(path))
+        matched_set = db.get_set(existing_df.set_id) if existing_df else None
+        if not matched_set:
+            fhash = compute_fast_hash(path)
+            matched_set = db.find_set_by_fast_hash(fhash)
+        items.append(
+            {
+                "path": str(path),
+                "rel_path": rel_path,
+                "filename": path.name,
+                "size_mb": round(stat.st_size / (1024 * 1024), 1),
+                "in_favs": in_favs,
+                "already_imported": matched_set is not None,
+                "existing_set_id": matched_set.set_id if matched_set else "",
+            }
+        )
+    return items
+
+
+def import_selected_files(
+    db: MixDatabase, root_path: str, file_paths: list[str], favs_subdir: str = "Favs"
+) -> dict[str, int]:
+    """Import only the user-selected file paths from a folder."""
+    root = Path(root_path).expanduser().resolve()
+    counts = {"scanned": 0, "skipped_unchanged": 0, "created_sets": 0, "linked_existing": 0}
+    for fp in file_paths:
+        p = Path(fp).expanduser().resolve()
+        if not p.is_file():
+            continue
+        counts["scanned"] += 1
+        outcome = _import_media_file(db, root, p, favs_subdir=favs_subdir)
+        if outcome == "skipped":
+            counts["skipped_unchanged"] += 1
+        elif outcome == "linked":
+            counts["linked_existing"] += 1
+        else:
+            counts["created_sets"] += 1
+    return counts
+
+
 def scan_watch_roots(
     db: MixDatabase,
     watch_roots: list[str],
@@ -203,105 +359,13 @@ def scan_watch_roots(
         root = Path(root_str).expanduser().resolve()
         for path in _iter_media_files(root):
             scanned += 1
-            stat = path.stat()
-            existing_df = db.get_device_file_by_uri(str(path))
-            if (
-                existing_df
-                and existing_df.file_size == stat.st_size
-                and existing_df.mtime_ns == stat.st_mtime_ns
-            ):
+            outcome = _import_media_file(db, root, path, favs_subdir=favs_subdir)
+            if outcome == "skipped":
                 skipped_unchanged += 1
-                continue
-
-            fast_hash = compute_fast_hash(path)
-            probe = probe_media_file(path)
-            rel_path = str(path.relative_to(root))
-            in_favs = rel_path.startswith(f"{favs_subdir}/") or rel_path.startswith(
-                f"{favs_subdir}\\"
-            )
-
-            # 3-Tier Set-to-File Linker
-            matched = db.find_set_by_fast_hash(fast_hash)
-            if not matched and probe.youtube_id:
-                yt_match = db.find_set_by_youtube_id(probe.youtube_id)
-                if yt_match and (
-                    yt_match.duration_sec == 0
-                    or probe.duration_sec == 0
-                    or abs(yt_match.duration_sec - probe.duration_sec) <= 5
-                ):
-                    matched = yt_match
-            if not matched:
-                matched = _best_title_match(db, probe.title or path.stem, probe.duration_sec)
-
-            now = utc_now_iso()
-            if matched:
+            elif outcome == "linked":
                 linked_existing += 1
-                new_verdict = matched.verdict
-                if in_favs and new_verdict in {SetVerdict.LISTENING, SetVerdict.KEEP}:
-                    new_verdict = SetVerdict.AMAZING
-                updated = matched.model_copy(
-                    update={
-                        "fast_hash": fast_hash,
-                        "local_rel_path": rel_path,
-                        "duration_sec": matched.duration_sec or probe.duration_sec,
-                        "source_url": matched.source_url or probe.source_url,
-                        "youtube_id": matched.youtube_id or probe.youtube_id,
-                        "verdict": new_verdict,
-                        "updated_at": now,
-                    }
-                )
-                db.upsert_set(updated)
-                target_set = updated
             else:
                 created_sets += 1
-                target_set = MixSet(
-                    title=probe.title or clean_text(path.stem),
-                    artist=probe.artist,
-                    source_url=probe.source_url,
-                    youtube_id=probe.youtube_id,
-                    fast_hash=fast_hash,
-                    local_rel_path=rel_path,
-                    duration_sec=probe.duration_sec,
-                    verdict=SetVerdict.AMAZING if in_favs else SetVerdict.LISTENING,
-                    tracklist_status=(
-                        TracklistStatus.COMPLETE if probe.cues else TracklistStatus.NONE
-                    ),
-                    tracklist_source_url=probe.source_url if probe.cues else "",
-                    created_at=now,
-                    updated_at=now,
-                )
-                db.upsert_set(target_set)
-
-            db.upsert_device_file(
-                DeviceFile(
-                    set_id=target_set.set_id,
-                    local_uri=str(path),
-                    file_size=stat.st_size,
-                    mtime_ns=stat.st_mtime_ns,
-                    fast_hash=fast_hash,
-                )
-            )
-
-            # Save Stage 0 embedded cues if the set has none yet
-            if probe.cues and not db.get_set_tracklist(target_set.set_id):
-                cue_objs: list[SetTracklistCue] = []
-                for idx, (c_start, c_end, raw_entry) in enumerate(probe.cues):
-                    parsed = classify_and_parse_credit(raw_entry)
-                    cue_objs.append(
-                        SetTracklistCue(
-                            set_id=target_set.set_id,
-                            cue_index=idx,
-                            cue_start_sec=c_start,
-                            cue_end_sec=c_end,
-                            raw_entry=raw_entry,
-                            parsed_artist=parsed.artist,
-                            parsed_title=parsed.title,
-                            track_kind=parsed.track_kind,
-                            is_overlay_w=parsed.is_overlay_w,
-                            source_url=probe.source_url,
-                        )
-                    )
-                db.replace_set_tracklist(target_set.set_id, cue_objs)
 
     return {
         "scanned": scanned,

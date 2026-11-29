@@ -77,7 +77,7 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                 Wrap(
                   spacing: 8,
                   children: [
-                    for (final v in ['LISTENING', 'INCOMPLETE', 'KEEP', 'AMAZING', 'DELETE'])
+                    for (final v in ['LISTENING', 'INCOMPLETE', 'KEEP', 'AMAZING', 'ARCHIVED', 'DELETE'])
                       ChoiceChip(
                         label: Text(v == 'AMAZING' ? 'AMAZING -> Favs' : v),
                         selected: _verdict == v,
@@ -145,7 +145,8 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                         : (m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec)),
                   ),
                   subtitle: Text('${m.status} ${m.userNote}'.trim()),
-                  trailing: widget.ctrl.engineOnline && m.status == 'PENDING'
+                  trailing: widget.ctrl.engineOnline &&
+                          (m.status == 'PENDING' || m.status == 'UNIDENTIFIED' || m.status == 'AI_QUEUED')
                       ? TextButton(
                           onPressed: () async {
                             await widget.ctrl.engine.resolveMark(m.markId);
@@ -154,7 +155,9 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                           },
                           child: const Text('Identify'),
                         )
-                      : null,
+                      : (m.status == 'CONFIRMED' || m.status == 'MASHUP_CONFIRMED'
+                          ? const Icon(Icons.check_circle, color: Colors.green)
+                          : null),
                 );
               },
             ),

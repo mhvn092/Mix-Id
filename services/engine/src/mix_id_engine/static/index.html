@@ -6,122 +6,294 @@
   <title>Mix-ID</title>
   <style>
     :root {
-      --bg: #0f1117;
-      --panel: #171a23;
-      --panel-2: #1f2430;
-      --border: #2a3142;
-      --text: #e6e9f2;
-      --muted: #9aa3b8;
+      --bg: #0b0d13;
+      --surface: #121621;
+      --surface-2: #191f2e;
+      --surface-3: #21293d;
+      --border: #283148;
+      --text: #eef1f8;
+      --muted: #8f9bb3;
       --accent: #7c5cff;
-      --accent-2: #22c55e;
-      --warn: #f59e0b;
-      --danger: #ef4444;
+      --accent-soft: rgba(124, 92, 255, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
+      --cyan: #38bdf8;
     }
     * { box-sizing: border-box; }
     body {
-      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden;
+      margin: 0;
+      font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
     }
-    nav {
-      width: 220px; background: var(--panel); border-right: 1px solid var(--border);
-      padding: 16px; display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+    aside {
+      width: 236px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
     }
-    .brand { font-size: 18px; font-weight: 700; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent-2); display: inline-block; }
-    nav button {
-      background: transparent; color: var(--muted); border: 1px solid transparent; border-radius: 8px;
-      padding: 10px 12px; text-align: left; cursor: pointer; font-size: 14px; font-weight: 500;
+    .brand {
+      font-size: 19px;
+      font-weight: 800;
+      letter-spacing: -0.3px;
+      padding: 4px 10px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
-    nav button.active { background: var(--panel-2); color: var(--text); border-color: var(--border); }
-    nav button:hover { color: var(--text); }
+    .brand-icon {
+      width: 28px; height: 28px; border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), #38bdf8);
+      display: grid; place-items: center; font-size: 14px; color: #fff;
+    }
+    .nav-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 10px 12px;
+      text-align: left;
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-btn:hover { background: var(--surface-2); color: var(--text); }
+    .nav-btn.active {
+      background: var(--accent-soft);
+      color: #fff;
+      border-color: rgba(124, 92, 255, 0.45);
+    }
+    .nav-count {
+      font-size: 11px; padding: 2px 7px; border-radius: 999px;
+      background: var(--surface-3); color: var(--muted);
+    }
     .spacer { flex: 1; }
-    .status-pill {
-      font-size: 12px; color: var(--muted); background: var(--panel-2); padding: 8px 10px;
-      border-radius: 8px; border: 1px solid var(--border); line-height: 1.4;
+    .stats-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 12px;
+      color: var(--muted);
+      display: grid;
+      gap: 6px;
     }
-    main { flex: 1; overflow-y: auto; padding: 20px 24px; }
-    h1, h2, h3 { margin-top: 0; }
-    .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+    .stats-row { display: flex; justify-content: space-between; }
+    .stats-row b { color: var(--text); }
+
+    main {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 26px;
+      scroll-behavior: smooth;
+    }
+    .page-head {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .page-head h1 { margin: 0; font-size: 21px; font-weight: 700; margin-right: auto; }
+    .subtabs {
+      display: inline-flex; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 3px; gap: 3px; margin-bottom: 14px; flex-wrap: wrap;
+    }
+    .subtab {
+      background: transparent; color: var(--muted); border: 0; border-radius: 8px;
+      padding: 7px 12px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .subtab.active { background: var(--surface-3); color: var(--text); }
+    .subtab .pill { font-size: 11px; color: var(--muted); }
+
     input, select, textarea {
-      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 10px; font-size: 14px;
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 8px 11px; font-size: 13.5px; outline: none;
     }
-    button.btn {
-      background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 600;
+    input:focus, select:focus { border-color: var(--accent); }
+    .btn {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 9px; padding: 8px 13px; cursor: pointer; font-size: 12.5px; font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px; text-decoration: none;
+      transition: border-color 0.15s, background 0.15s;
     }
-    button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    button.btn.good { background: var(--accent-2); border-color: var(--accent-2); color: #08120c; }
-    button.btn.warn { background: var(--warn); border-color: var(--warn); color: #161002; }
-    button.btn.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
-    button.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn:hover { border-color: #415073; background: var(--surface-3); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { filter: brightness(1.1); }
+    .btn.good { background: var(--green-soft); border-color: rgba(34,197,94,0.4); color: #86efac; }
+    .btn.warn { background: var(--amber-soft); border-color: rgba(245,158,11,0.4); color: #fcd34d; }
+    .btn.danger { background: var(--red-soft); border-color: rgba(239,68,68,0.4); color: #fca5a5; }
+    .btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 7px; }
+
+    .split-layout {
+      display: grid;
+      grid-template-columns: minmax(320px, 0.95fr) minmax(380px, 1.15fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 1080px) {
+      .split-layout { grid-template-columns: 1fr; }
+    }
     .card {
-      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
-      padding: 16px; margin-bottom: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
     }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
-    .set-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
-      padding: 12px; border-bottom: 1px solid var(--border); cursor: pointer;
+    .detail-sticky {
+      position: sticky;
+      top: 0;
+      max-height: calc(100vh - 135px);
+      overflow-y: auto;
     }
-    .set-row:hover { background: var(--panel-2); }
+    @media (max-width: 1080px) {
+      .detail-sticky { position: static; max-height: none; }
+    }
+    .set-item {
+      padding: 11px 13px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 4px;
+    }
+    .set-item:hover { background: var(--surface-2); }
+    .set-item.selected {
+      background: var(--accent-soft);
+      border-color: rgba(124, 92, 255, 0.55);
+    }
+    .set-title { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+    .set-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+
     .badge {
       font-size: 11px; padding: 3px 8px; border-radius: 999px; font-weight: 700;
-      background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);
+      white-space: nowrap;
     }
-    .badge.AMAZING { color: #facc15; border-color: #854d0e; }
-    .badge.KEEP { color: #4ade80; border-color: #166534; }
-    .badge.DELETE { color: #f87171; border-color: #991b1b; }
-    .badge.INCOMPLETE { color: #fb923c; border-color: #9a3412; }
-    .badge.QUEUED { color: #a78bfa; border-color: #5b21b6; }
-    .stars { color: #facc15; font-weight: 700; letter-spacing: 1px; }
-    .muted { color: var(--muted); font-size: 13px; }
+    .badge.AMAZING { color: #fde047; border-color: rgba(250,204,21,0.4); background: rgba(250,204,21,0.1); }
+    .badge.KEEP { color: #86efac; border-color: rgba(34,197,94,0.4); background: var(--green-soft); }
+    .badge.DELETE, .badge.DELETED { color: #fca5a5; border-color: rgba(239,68,68,0.4); background: var(--red-soft); }
+    .badge.INCOMPLETE { color: #fdba74; border-color: rgba(249,115,22,0.4); background: rgba(249,115,22,0.12); }
+    .badge.ARCHIVED { color: #93c5fd; border-color: rgba(59,130,246,0.4); background: rgba(59,130,246,0.12); }
+    .badge.CONFIRMED, .badge.MASHUP_CONFIRMED, .badge.DOWNLOADED { color: #86efac; border-color: rgba(34,197,94,0.4); background: var(--green-soft); }
+    .badge.QUEUED { color: #c4b5fd; border-color: rgba(124,92,255,0.45); background: var(--accent-soft); }
+    .badge.UNRELEASED_ID, .badge.WATCHLIST_ID { color: #fcd34d; border-color: rgba(245,158,11,0.4); background: var(--amber-soft); }
+    .badge.NEEDS_REVIEW { color: #7dd3fc; border-color: rgba(56,189,248,0.4); background: rgba(56,189,248,0.12); }
+
+    .stars { color: #facc15; font-weight: 700; letter-spacing: 1px; min-width: 30px; display: inline-block; }
+    .mark-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 10px 8px; border-bottom: 1px solid var(--border);
+    }
+    .mark-row:last-child { border-bottom: 0; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .deck-box {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .deck-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 700; }
+    audio { width: 100%; height: 34px; margin-top: 8px; }
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); margin-bottom: 11px; }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.68); display: flex;
+      align-items: center; justify-content: center; z-index: 100; padding: 20px;
+    }
+    .modal-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+      width: min(720px, 100%); max-height: 86vh; display: flex; flex-direction: column; padding: 18px;
+    }
+    .modal-body { overflow-y: auto; flex: 1; margin: 12px 0; }
+    .hidden { display: none !important; }
     .toast {
-      position: fixed; bottom: 18px; right: 18px; background: var(--panel-2);
+      position: fixed; bottom: 18px; right: 18px; background: var(--surface-3);
       border: 1px solid var(--accent); padding: 10px 14px; border-radius: 10px;
-      font-size: 13px; max-width: 420px; display: none; z-index: 99;
+      font-size: 13px; max-width: 440px; z-index: 200; box-shadow: 0 10px 30px rgba(0,0,0,0.4);
     }
-    .hidden { display: none; }
-    audio { width: 100%; height: 36px; margin-top: 6px; }
-    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
   </style>
 </head>
 <body>
-  <nav>
-    <div class="brand"><span class="dot" id="connDot"></span> Mix-ID</div>
-    <button id="nav-sets" class="active" onclick="showTab('sets')">Sets &amp; Logger</button>
-    <button id="nav-verify" onclick="showTab('verify')">A/B Verifier</button>
-    <button id="nav-downloads" onclick="showTab('downloads')">Favorites &amp; sldl</button>
-    <button id="nav-settings" onclick="showTab('settings')">Accounts &amp; Settings</button>
+  <aside>
+    <div class="brand">
+      <div class="brand-icon">♫</div>
+      <span>Mix-ID</span>
+    </div>
+    <button id="nav-sets" class="nav-btn active" onclick="showTab('sets')">
+      <span>Sets &amp; Logger</span><span class="nav-count" id="cntSets">0</span>
+    </button>
+    <button id="nav-verify" class="nav-btn" onclick="showTab('verify')">
+      <span>A/B Verifier</span><span class="nav-count" id="cntReview">0</span>
+    </button>
+    <button id="nav-downloads" class="nav-btn" onclick="showTab('downloads')">
+      <span>Favorites &amp; sldl</span><span class="nav-count" id="cntQueued">0</span>
+    </button>
+    <button id="nav-settings" class="nav-btn" onclick="showTab('settings')">
+      <span>Accounts &amp; Settings</span>
+    </button>
     <div class="spacer"></div>
-    <div class="status-pill" id="sidebarStats">Loading stats...</div>
-  </nav>
+    <div class="stats-card" id="sidebarStats">Loading library...</div>
+  </aside>
 
-  <main>
-    <!-- SETS VIEW -->
+  <main id="mainScroll">
+    <!-- SETS WORKSPACE -->
     <section id="tab-sets">
-      <div class="toolbar">
-        <h2 style="margin:0;margin-right:auto;">Sets &amp; Timestamp Logger</h2>
-        <input id="setSearch" placeholder="Search sets..." oninput="renderSets()" />
-        <select id="setFilter" onchange="renderSets()">
-          <option value="">All Verdicts</option>
-          <option value="INCOMPLETE">INCOMPLETE</option>
-          <option value="LISTENING">LISTENING</option>
-          <option value="AMAZING">AMAZING</option>
-          <option value="KEEP">KEEP</option>
-          <option value="DELETE">DELETE</option>
-        </select>
-        <button class="btn primary" onclick="promptNewSet()">+ Add Set</button>
-        <button class="btn" onclick="scanLibrary()">Scan Watch Roots</button>
+      <div class="page-head">
+        <h1>Sets &amp; Mix Library</h1>
+        <input id="setSearch" placeholder="Search artist, event, or file..." oninput="renderSets()" style="width:240px;" />
+        <button class="btn" onclick="openFolderImporter()">+ Import Folder</button>
+        <button class="btn primary" onclick="openUrlModal()">+ Add by URL</button>
       </div>
-      <div id="setDetailCard" class="card hidden"></div>
-      <div class="card" id="setsList"></div>
+
+      <div class="subtabs" id="setSubtabs">
+        <button class="subtab active" data-tab="unlistened" onclick="setSubtab('unlistened')">
+          Unlistened <span class="pill" id="pill-unlistened">0</span>
+        </button>
+        <button class="subtab" data-tab="in_progress" onclick="setSubtab('in_progress')">
+          In Progress <span class="pill" id="pill-in_progress">0</span>
+        </button>
+        <button class="subtab" data-tab="listened" onclick="setSubtab('listened')">
+          Listened / Active <span class="pill" id="pill-listened">0</span>
+        </button>
+        <button class="subtab" data-tab="archive" onclick="setSubtab('archive')">
+          Archive <span class="pill" id="pill-archive">0</span>
+        </button>
+        <button class="subtab" data-tab="all" onclick="setSubtab('all')">
+          All <span class="pill" id="pill-all">0</span>
+        </button>
+      </div>
+
+      <div class="split-layout">
+        <div class="card" style="padding:10px;" id="setsList"></div>
+        <div class="card detail-sticky" id="setDetailCard">
+          <div class="muted" style="padding:28px;text-align:center;">
+            Select any set on the left to log timestamps (`OK`, `★`, `★★`, `★★★`), inspect tracklist cues, or triage it to <b>Favs/</b> or <b>Archive</b>.
+          </div>
+        </div>
+      </div>
     </section>
 
-    <!-- VERIFY VIEW -->
+    <!-- A/B VERIFIER -->
     <section id="tab-verify" class="hidden">
-      <div class="toolbar">
-        <h2 style="margin:0;margin-right:auto;">A/B Match Verifier</h2>
+      <div class="page-head">
+        <h1>A/B Match Verifier</h1>
         <select id="verifyFilter" onchange="loadVerifyMarks()">
           <option value="NEEDS_REVIEW">Needs Review</option>
           <option value="PENDING">Pending ID</option>
@@ -132,10 +304,10 @@
       <div id="verifyList"></div>
     </section>
 
-    <!-- DOWNLOADS VIEW -->
+    <!-- FAVORITES & SOULSEEK -->
     <section id="tab-downloads" class="hidden">
-      <div class="toolbar">
-        <h2 style="margin:0;margin-right:auto;">Favorites &amp; Soulseek (sldl)</h2>
+      <div class="page-head">
+        <h1>Favorites &amp; Soulseek (sldl)</h1>
         <select id="trackFilter" onchange="loadTracks()">
           <option value="QUEUED">Queued (** &amp; ***)</option>
           <option value="WATCHLIST_ID">ID Watchlist</option>
@@ -148,18 +320,20 @@
       <div class="card" id="tracksList"></div>
     </section>
 
-    <!-- SETTINGS & IN-APP OAUTH VIEW -->
+    <!-- ACCOUNTS & SETTINGS -->
     <section id="tab-settings" class="hidden">
-      <h2>Accounts &amp; Settings</h2>
+      <div class="page-head">
+        <h1>Accounts &amp; Settings</h1>
+      </div>
       <div class="grid-2">
         <div class="card">
-          <h3>Google Account &amp; Sheets Sync</h3>
+          <h3 style="margin-top:0;">Google Account &amp; Sheets Sync</h3>
           <p class="muted" id="authSummary">Checking Google sign-in status...</p>
           <label class="field">
-            Desktop OAuth client_secret.json (pick file once, stored securely in data/)
+            Desktop OAuth client_secret.json (stored securely in data/)
             <input type="file" accept=".json" onchange="uploadClientSecret(event)" />
           </label>
-          <div class="toolbar">
+          <div class="toolbar" style="margin-bottom:12px;">
             <button class="btn primary" id="btnGoogleLogin" onclick="googleLogin()">Sign in with Google</button>
             <button class="btn good" onclick="initGoogleSheet()">Create &amp; Link Mix-ID Sheet</button>
             <button class="btn" onclick="syncSheets()">Sync Now</button>
@@ -173,10 +347,25 @@
         </div>
 
         <div class="card">
-          <h3>Library, Soulseek, YouTube &amp; Windows AI</h3>
+          <h3 style="margin-top:0;">Library, YouTube API, Soulseek &amp; Windows AI</h3>
           <label class="field">
             Watch Roots (comma-separated paths)
             <input id="setWatchRoots" />
+          </label>
+          <label class="field">
+            YouTube Data API v3 Key (recommended under VPN so comments load via googleapis.com)
+            <input id="setYtApiKey" type="password" placeholder="Leave blank to keep existing key" />
+            <span class="muted" id="ytKeyHint"></span>
+          </label>
+          <label class="field">
+            YouTube Browser Cookies (yt-dlp fallback)
+            <select id="setYtBrowser">
+              <option value="">None</option>
+              <option value="chrome">chrome</option>
+              <option value="firefox">firefox</option>
+              <option value="brave">brave</option>
+              <option value="edge">edge</option>
+            </select>
           </label>
           <label class="field">
             Soulseek Download Folder
@@ -191,26 +380,16 @@
             </select>
           </label>
           <label class="field">
-            Soulseek Username &amp; Password (optional, saved locally)
-            <div style="display:flex;gap:8px;">
+            Soulseek Username &amp; Password
+            <div class="toolbar">
               <input id="setSlskUser" placeholder="Username" style="flex:1;" />
               <input id="setSlskPass" type="password" placeholder="Leave blank to keep existing" style="flex:1;" />
             </div>
           </label>
-          <label class="field">
-            YouTube Browser Cookies (yt-dlp VPN fallback)
-            <select id="setYtBrowser">
-              <option value="">None (Use YouTube Data API v3)</option>
-              <option value="chrome">chrome</option>
-              <option value="firefox">firefox</option>
-              <option value="brave">brave</option>
-              <option value="edge">edge</option>
-            </select>
-          </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;">
             <input type="checkbox" id="setAiEnabled" /> Enable Windows Last-Resort AI Worker (Ollama + SearXNG)
           </label>
-          <div style="display:flex;gap:8px;">
+          <div class="toolbar">
             <label class="field" style="flex:1;">Ollama URL <input id="setOllamaUrl" /></label>
             <label class="field" style="flex:1;">Model <input id="setOllamaModel" /></label>
           </div>
@@ -221,17 +400,60 @@
     </section>
   </main>
 
-  <div class="toast" id="toast"></div>
+  <!-- FOLDER IMPORTER MODAL -->
+  <div id="folderModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="toolbar" style="margin-bottom:10px;">
+        <h3 style="margin:0;margin-right:auto;">Selective Folder Importer</h3>
+        <button class="btn sm" onclick="closeModal('folderModal')">Close</button>
+      </div>
+      <div class="toolbar">
+        <input id="importFolderInput" value="/mnt/ssd/Mixes" style="flex:1;" />
+        <button class="btn primary" onclick="previewFolder()">Preview Files</button>
+      </div>
+      <div class="toolbar" style="margin-top:10px;">
+        <button class="btn sm" onclick="toggleImportSelection('new')">Select All New</button>
+        <button class="btn sm" onclick="toggleImportSelection('none')">Select None</button>
+        <span class="muted" id="importSummary" style="margin-left:auto;"></span>
+      </div>
+      <div class="modal-body" id="folderPreviewList">
+        <div class="muted">Click "Preview Files" to inspect files in the folder before importing.</div>
+      </div>
+      <div class="toolbar" style="justify-content:flex-end;">
+        <button class="btn primary" onclick="importSelectedFolderFiles()">Import Selected Files</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADD BY URL MODAL -->
+  <div id="urlModal" class="modal-backdrop hidden">
+    <div class="modal-card" style="width:min(520px,100%);">
+      <div class="toolbar" style="margin-bottom:10px;">
+        <h3 style="margin:0;margin-right:auto;">Add Set by URL</h3>
+        <button class="btn sm" onclick="closeModal('urlModal')">Close</button>
+      </div>
+      <label class="field">YouTube / SoundCloud URL <input id="urlSetInput" placeholder="https://www.youtube.com/watch?v=..." /></label>
+      <label class="field">Title Override (optional) <input id="urlTitleInput" placeholder="Auto-extracted if reachable" /></label>
+      <div class="toolbar" style="justify-content:flex-end;">
+        <button class="btn primary" onclick="submitUrlSet()">Add &amp; Extract</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
 
   <script>
-    let allSets = [];
+    let enrichedSets = [];
+    let currentSubtab = 'unlistened';
     let activeSetId = null;
+    let previewItems = [];
 
     function toast(msg) {
       const el = document.getElementById('toast');
       el.textContent = msg;
-      el.style.display = 'block';
-      setTimeout(() => { el.style.display = 'none'; }, 4000);
+      el.classList.remove('hidden');
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.add('hidden'), 4500);
     }
 
     async function api(path, opts = {}) {
@@ -256,6 +478,22 @@
       if (name === 'settings') { loadAuthStatus(); loadSettings(); }
     }
 
+    function classifySubtab(row) {
+      const v = row.set.verdict;
+      if (v === 'ARCHIVED' || v === 'DELETED') return 'archive';
+      if (v === 'INCOMPLETE' || (v === 'LISTENING' && row.marks_count > 0)) return 'in_progress';
+      if (v === 'LISTENING' && row.marks_count === 0) return 'unlistened';
+      return 'listened';
+    }
+
+    function setSubtab(tab) {
+      currentSubtab = tab;
+      document.querySelectorAll('#setSubtabs .subtab').forEach(b => {
+        b.classList.toggle('active', b.dataset.tab === tab);
+      });
+      renderSets();
+    }
+
     function fmtSec(sec) {
       sec = Math.max(0, Number(sec || 0));
       const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
@@ -273,75 +511,151 @@
 
     async function loadAll() {
       try {
-        const [h, sets] = await Promise.all([api('/health'), api('/sets')]);
-        allSets = sets;
-        document.getElementById('sidebarStats').innerHTML =
-          `Sets: <b>${h.stats.sets_total}</b> (${h.stats.sets_linked_local} local)<br>` +
-          `Marks: <b>${h.stats.marks_total}</b><br>` +
-          `Tracks Queued: <b>${h.stats.tracks_by_download_state.QUEUED || 0}</b>`;
+        const [h, rows] = await Promise.all([api('/health'), api('/sets/enriched')]);
+        enrichedSets = rows;
+        document.getElementById('cntSets').textContent = rows.length;
+        document.getElementById('cntReview').textContent = h.stats.marks_by_status.NEEDS_REVIEW || 0;
+        document.getElementById('cntQueued').textContent = h.stats.tracks_by_download_state.QUEUED || 0;
+        document.getElementById('sidebarStats').innerHTML = `
+          <div class="stats-row"><span>Sets (Local)</span><b>${h.stats.sets_total} (${h.stats.sets_linked_local})</b></div>
+          <div class="stats-row"><span>Marks</span><b>${h.stats.marks_total}</b></div>
+          <div class="stats-row"><span>To Review</span><b>${h.stats.marks_by_status.NEEDS_REVIEW || 0}</b></div>
+          <div class="stats-row"><span>Queued sldl</span><b>${h.stats.tracks_by_download_state.QUEUED || 0}</b></div>
+        `;
+        updateSubtabCounts();
         renderSets();
-      } catch (e) {
-        toast(e.message);
+      } catch (e) { toast(e.message); }
+    }
+
+    function updateSubtabCounts() {
+      const counts = { unlistened: 0, in_progress: 0, listened: 0, archive: 0, all: enrichedSets.length };
+      for (const r of enrichedSets) counts[classifySubtab(r)]++;
+      for (const k of Object.keys(counts)) {
+        const el = document.getElementById('pill-' + k);
+        if (el) el.textContent = counts[k];
       }
     }
 
     function renderSets() {
       const q = document.getElementById('setSearch').value.toLowerCase();
-      const v = document.getElementById('setFilter').value;
-      const filtered = allSets.filter(s =>
-        (!v || s.verdict === v) &&
-        (!q || s.title.toLowerCase().includes(q) || (s.local_rel_path || '').toLowerCase().includes(q))
-      );
-      document.getElementById('setsList').innerHTML = filtered.slice(0, 120).map(s => `
-        <div class="set-row" onclick="openSet('${s.set_id}')">
-          <div>
-            <div><b>${escapeHtml(s.title)}</b></div>
-            <div class="muted">${escapeHtml(s.local_rel_path || s.source_url || 'No local file linked yet')}</div>
+      const filtered = enrichedSets.filter(r => {
+        const s = r.set;
+        if (currentSubtab !== 'all' && classifySubtab(r) !== currentSubtab) return false;
+        if (!q) return true;
+        return s.title.toLowerCase().includes(q) || (s.local_rel_path || '').toLowerCase().includes(q);
+      });
+      document.getElementById('setsList').innerHTML = filtered.slice(0, 150).map(r => {
+        const s = r.set;
+        const selectedCls = s.set_id === activeSetId ? 'selected' : '';
+        return `
+          <div class="set-item ${selectedCls}" onclick="openSet('${s.set_id}')">
+            <div style="min-width:0;">
+              <div class="set-title">${escapeHtml(s.title)}</div>
+              <div class="set-meta">
+                ${escapeHtml(s.local_rel_path || s.source_url || 'Doc entry (no local file)')}
+                ${r.marks_count ? ` • ${r.confirmed_count}/${r.marks_count} marks done` : ''}
+                ${r.ready_to_archive ? ' • <span style="color:#86efac;">Ready for Archive</span>' : ''}
+              </div>
+            </div>
+            <span class="badge ${s.verdict}">${s.verdict}</span>
           </div>
-          <span class="badge ${s.verdict}">${s.verdict}</span>
-        </div>
-      `).join('') || '<div class="muted">No sets match filter.</div>';
+        `;
+      }).join('') || '<div class="muted" style="padding:18px;">No sets in this view.</div>';
     }
 
     async function openSet(setId) {
       activeSetId = setId;
+      renderSets();
       const data = await api(`/sets/${setId}`);
       const s = data.set;
       const card = document.getElementById('setDetailCard');
-      card.classList.remove('hidden');
       card.innerHTML = `
-        <div class="toolbar">
-          <h3 style="margin:0;margin-right:auto;">${escapeHtml(s.title)}</h3>
-          <button class="btn good" onclick="setVerdict('${s.set_id}','AMAZING')">Amazing (Move to Favs)</button>
-          <button class="btn" onclick="setVerdict('${s.set_id}','KEEP')">Keep</button>
-          <button class="btn warn" onclick="setVerdict('${s.set_id}','INCOMPLETE')">Incomplete</button>
-          <button class="btn danger" onclick="setVerdict('${s.set_id}','DELETE',true)">Delete (Safe Trash)</button>
-          <button class="btn" onclick="document.getElementById('setDetailCard').classList.add('hidden')">Close</button>
+        <div class="toolbar" style="margin-bottom:10px;">
+          <div style="margin-right:auto;min-width:0;">
+            <h3 style="margin:0;font-size:16px;">${escapeHtml(s.title)}</h3>
+            <div class="muted">${escapeHtml(s.local_rel_path || s.source_url || 'No local file')} • ${(data.tracklist || []).length} cue(s)</div>
+          </div>
+          <span class="badge ${s.verdict}">${s.verdict}</span>
         </div>
-        <div class="toolbar">
-          <input id="newTs" placeholder="MM:SS or H:MM:SS" style="width:140px;" />
-          <input id="newNote" placeholder="Optional note" style="flex:1;" />
-          <button class="btn" onclick="quickMark('${s.set_id}',0)">OK</button>
-          <button class="btn" onclick="quickMark('${s.set_id}',1)">★</button>
-          <button class="btn primary" onclick="quickMark('${s.set_id}',2)">★★</button>
-          <button class="btn warn" onclick="quickMark('${s.set_id}',3)">★★★</button>
+
+        <div class="toolbar" style="margin-bottom:12px;">
+          <button class="btn sm good" onclick="setVerdict('${s.set_id}','AMAZING')">Amazing -> Favs</button>
+          <button class="btn sm" onclick="setVerdict('${s.set_id}','KEEP')">Keep</button>
+          <button class="btn sm warn" onclick="setVerdict('${s.set_id}','INCOMPLETE')">Incomplete</button>
+          <button class="btn sm" onclick="setVerdict('${s.set_id}','ARCHIVED')">Archive Set</button>
+          <button class="btn sm danger" onclick="setVerdict('${s.set_id}','DELETE',true)">Delete (Safe Trash)</button>
+          ${s.source_url || s.youtube_id ? `<button class="btn sm" onclick="extractTracklist('${s.set_id}')">Extract YT / DB Cues</button>` : ''}
         </div>
+
+        <div class="deck-box" style="margin-bottom:14px;">
+          <div class="deck-label" style="margin-bottom:8px;">Quick Timestamp Logger</div>
+          <div class="toolbar">
+            <input id="newTs" placeholder="MM:SS or H:MM:SS" style="width:140px;" />
+            <input id="newNote" placeholder="Optional note" style="flex:1;" />
+          </div>
+          <div class="toolbar" style="margin-top:8px;">
+            <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',0)">OK</button>
+            <button class="btn sm" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',1)">★</button>
+            <button class="btn sm primary" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',2)">★★</button>
+            <button class="btn sm warn" style="flex:1;justify-content:center;" onclick="quickMark('${s.set_id}',3)">★★★</button>
+          </div>
+        </div>
+
         <div>
           ${(data.marks_with_candidates || []).map(item => {
             const m = item.mark;
             const c0 = (item.candidates || [])[0];
-            return `<div class="set-row" style="cursor:default;">
-              <div>
-                <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
-                <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
-                ${c0 ? ` — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}` : ''}
-                <span class="badge">${m.status}</span>
+            const isConfirmed = m.status === 'CONFIRMED' || m.status === 'MASHUP_CONFIRMED';
+            const isId = m.status === 'UNRELEASED_ID';
+            let actionHtml = `<button class="btn sm" onclick="resolveMark('${m.mark_id}')">Identify</button>`;
+            if (isConfirmed) {
+              actionHtml = `<span class="badge CONFIRMED">✓ Confirmed</span>`;
+            } else if (isId) {
+              actionHtml = `<span class="badge UNRELEASED_ID">ID Watchlist</span>`;
+            } else if (m.status === 'NEEDS_REVIEW') {
+              actionHtml = `<button class="btn sm primary" onclick="jumpToVerify('${m.mark_id}')">Verify A/B</button>`;
+            }
+            return `
+              <div class="mark-row">
+                <div style="min-width:0;">
+                  <div>
+                    <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+                    <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
+                    ${c0 ? `<span style="color:#d6dce8;"> — ${escapeHtml(c0.artist)} - ${escapeHtml(c0.title)}</span>` : ''}
+                  </div>
+                  <div class="muted">${m.status}${m.user_note ? ' • ' + escapeHtml(m.user_note) : ''}</div>
+                </div>
+                ${actionHtml}
               </div>
-              <button class="btn" onclick="resolveMark('${m.mark_id}')">Identify</button>
-            </div>`;
+            `;
           }).join('') || '<div class="muted">No timestamps logged yet.</div>'}
         </div>
       `;
+      if (window.innerWidth <= 1080) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    async function extractTracklist(setId) {
+      toast('Checking YouTube comments / mixes.wiki...');
+      const res = await api(`/sets/${setId}/extract-tracklist`, { method: 'POST' });
+      if (res.cues_found > 0) {
+        toast(`Extracted ${res.cues_found} tracklist cue(s)!`);
+      } else if (res.youtube_network_error && !res.has_youtube_api_key) {
+        toast('YouTube.com timed out under VPN — add a free YouTube Data API v3 key in Settings!');
+      } else {
+        toast('No online tracklist found; use Identify on marks to fingerprint audio.');
+      }
+      openSet(setId);
+    }
+
+    function jumpToVerify(markId) {
+      document.getElementById('verifyFilter').value = 'NEEDS_REVIEW';
+      showTab('verify');
+      setTimeout(() => {
+        const el = document.getElementById('verify-' + markId);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 250);
     }
 
     async function quickMark(setId, rating) {
@@ -352,14 +666,15 @@
         body: JSON.stringify({ start_sec: parseTs(tsStr), raw_label: tsStr, rating, user_note: note, created_device: 'desktop-ui' }),
       });
       toast('Timestamp logged!');
+      await loadAll();
       openSet(setId);
-      loadAll();
     }
 
     async function resolveMark(markId) {
       toast('Running Stages 0-3 identification...');
       const res = await api(`/marks/${markId}/resolve`, { method: 'POST' });
       toast(`Status: ${res.mark.status} (${res.candidates.length} candidate(s))`);
+      await loadAll();
       if (activeSetId) openSet(activeSetId);
     }
 
@@ -369,30 +684,80 @@
           method: 'PATCH',
           body: JSON.stringify({ verdict, trash_file: trashFile }),
         });
-        toast(res.triage_note || `Updated verdict -> ${verdict}`);
+        toast(res.triage_note || `Updated -> ${verdict}`);
         await loadAll();
-        if (activeSetId === setId) openSet(setId);
-      } catch (e) {
-        toast('Blocked: ' + e.message);
-      }
+        openSet(setId);
+      } catch (e) { toast('Blocked: ' + e.message); }
     }
 
-    async function promptNewSet() {
-      const title = prompt('Set title:');
-      if (!title) return;
-      const source_url = prompt('YouTube / SoundCloud URL (optional):') || '';
-      const created = await api('/sets', { method: 'POST', body: JSON.stringify({ title, source_url }) });
-      await loadAll();
-      openSet(created.set_id);
+    // --- Selective Folder Importer & URL Modal ---
+    function openFolderImporter() {
+      document.getElementById('folderModal').classList.remove('hidden');
+      previewFolder();
+    }
+    function openUrlModal() {
+      document.getElementById('urlModal').classList.remove('hidden');
+    }
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
     }
 
-    async function scanLibrary() {
-      toast('Scanning Watch Roots...');
-      const res = await api('/scan', { method: 'POST' });
-      toast(`Scanned ${res.scanned} files (${res.created_sets} new, ${res.linked_existing} linked).`);
+    async function previewFolder() {
+      const folder = document.getElementById('importFolderInput').value.trim();
+      try {
+        const res = await api('/scan/preview', { method: 'POST', body: JSON.stringify({ folder }) });
+        previewItems = res.items || [];
+        const newCount = previewItems.filter(x => !x.already_imported).length;
+        document.getElementById('importSummary').textContent = `${previewItems.length} files (${newCount} new)`;
+        document.getElementById('folderPreviewList').innerHTML = previewItems.map((it, idx) => `
+          <label class="mark-row" style="cursor:pointer;">
+            <div class="toolbar" style="flex-wrap:nowrap;min-width:0;">
+              <input type="checkbox" class="imp-chk" data-idx="${idx}" ${!it.already_imported ? 'checked' : ''} />
+              <div style="min-width:0;">
+                <div style="font-size:13px;font-weight:600;word-break:break-word;">${escapeHtml(it.rel_path)}</div>
+                <div class="muted">${it.size_mb} MB ${it.in_favs ? '• Favs/' : ''}</div>
+              </div>
+            </div>
+            <span class="badge ${it.already_imported ? 'KEEP' : 'QUEUED'}">${it.already_imported ? 'Imported' : 'New'}</span>
+          </label>
+        `).join('') || '<div class="muted">No media files found in folder.</div>';
+      } catch (e) { toast(e.message); }
+    }
+
+    function toggleImportSelection(mode) {
+      document.querySelectorAll('.imp-chk').forEach(chk => {
+        const idx = Number(chk.dataset.idx);
+        chk.checked = mode === 'new' ? !previewItems[idx].already_imported : false;
+      });
+    }
+
+    async function importSelectedFolderFiles() {
+      const folder = document.getElementById('importFolderInput').value.trim();
+      const paths = [];
+      document.querySelectorAll('.imp-chk').forEach(chk => {
+        if (chk.checked) paths.push(previewItems[Number(chk.dataset.idx)].path);
+      });
+      if (!paths.length) return toast('No files selected.');
+      toast(`Importing ${paths.length} selected file(s)...`);
+      const res = await api('/scan/import', { method: 'POST', body: JSON.stringify({ root: folder, paths }) });
+      toast(`Imported: ${res.created_sets} new, ${res.linked_existing} linked.`);
+      closeModal('folderModal');
       loadAll();
     }
 
+    async function submitUrlSet() {
+      const url = document.getElementById('urlSetInput').value.trim();
+      const title = document.getElementById('urlTitleInput').value.trim();
+      if (!url) return;
+      toast('Adding set & extracting cues...');
+      const res = await api('/sets/from-url', { method: 'POST', body: JSON.stringify({ url, title }) });
+      closeModal('urlModal');
+      await loadAll();
+      openSet(res.set.set_id);
+      toast(res.cues_found ? `Added with ${res.cues_found} tracklist cues!` : 'Added set!');
+    }
+
+    // --- A/B Verifier ---
     async function loadVerifyMarks() {
       const st = document.getElementById('verifyFilter').value;
       const rows = await api(`/marks?status=${encodeURIComponent(st)}`);
@@ -400,34 +765,37 @@
         const m = row.mark;
         const cands = row.candidates || [];
         return `
-          <div class="card">
-            <div class="toolbar" style="margin-bottom:8px;">
+          <div class="card" id="verify-${m.mark_id}" style="margin-bottom:14px;">
+            <div class="toolbar" style="margin-bottom:10px;">
               <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
               <b>${escapeHtml(row.set_title)}</b>
               <span class="badge">${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</span>
-              <span class="badge">${m.status}</span>
-              <button class="btn" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue for Windows AI</button>
+              <span class="badge ${m.status}">${m.status}</span>
+              <button class="btn sm" style="margin-left:auto;" onclick="queueAi('${m.mark_id}')">Queue Windows AI</button>
             </div>
             <div class="grid-2">
-              <div>
-                <div class="toolbar" style="margin-bottom:4px;">
-                  <span class="muted">Deck A: In Mix (±10s)</span>
-                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', -15)">-15s</button>
-                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', 0)">0s</button>
-                  <button class="btn" onclick="nudgeDeckA('${m.mark_id}', 15)">+15s</button>
+              <div class="deck-box">
+                <div class="toolbar">
+                  <span class="deck-label">Deck A • In Mix (±10s)</span>
+                  <div style="margin-left:auto;" class="toolbar">
+                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', -15)">-15s</button>
+                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 0)">0s</button>
+                    <button class="btn sm" onclick="nudgeDeckA('${m.mark_id}', 15)">+15s</button>
+                  </div>
                 </div>
                 <audio id="deckA-${m.mark_id}" controls src="/marks/${m.mark_id}/snippet" preload="none"></audio>
               </div>
-              <div>
+              <div class="deck-box">
+                <div class="deck-label" style="margin-bottom:6px;">Deck B • Candidate Studio Preview</div>
                 ${cands.length ? cands.map(c => `
                   <div style="margin-bottom:8px;">
                     <div><b>${escapeHtml(c.artist)} - ${escapeHtml(c.title)}</b> <span class="badge">${c.track_kind}</span></div>
-                    <div class="muted">${escapeHtml(c.evidence_text)}</div>
+                    <div class="muted">${escapeHtml(c.stage_source)} • ${escapeHtml(c.evidence_text)}</div>
                     ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
-                    <div class="toolbar" style="margin-top:6px;">
-                      <button class="btn good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
-                      <button class="btn warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
-                      <a class="btn" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
+                    <div class="toolbar" style="margin-top:8px;">
+                      <button class="btn sm good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
+                      <button class="btn sm warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
+                      <a class="btn sm" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
                     </div>
                   </div>
                 `).join('') : '<div class="muted">No candidates yet.</div>'}
@@ -461,16 +829,17 @@
       audio.play().catch(() => {});
     }
 
+    // --- Tracks & Soulseek ---
     async function loadTracks() {
       const st = document.getElementById('trackFilter').value;
       const tracks = await api(st ? `/tracks?download_state=${encodeURIComponent(st)}` : '/tracks');
       document.getElementById('tracksList').innerHTML = tracks.map(t => `
-        <div class="set-row" style="cursor:default;">
+        <div class="mark-row">
           <div>
-            <span class="stars">${'★'.repeat(t.max_rating || 0)}</span>
+            <span class="stars">${t.max_rating ? '★'.repeat(t.max_rating) : 'OK'}</span>
             <b>${escapeHtml(t.canonical_artist)} - ${escapeHtml(t.canonical_title)}</b>
             ${t.mix_or_version ? `(${escapeHtml(t.mix_or_version)})` : ''}
-            <div class="muted">${escapeHtml(t.soulseek_query)}</div>
+            <div class="muted">${escapeHtml(t.soulseek_query || t.track_kind)}</div>
           </div>
           <span class="badge ${t.download_state}">${t.download_state}</span>
         </div>
@@ -489,16 +858,13 @@
       loadTracks();
     }
 
+    // --- Settings & Google OAuth ---
     async function loadAuthStatus() {
       const st = await api('/auth/google/status');
       const el = document.getElementById('authSummary');
-      if (st.signed_in) {
-        el.textContent = `Signed in as ${st.email || 'Google User'}`;
-      } else if (st.flow_state === 'pending_browser') {
-        el.textContent = 'Waiting for browser Google Sign-In...';
-      } else {
-        el.textContent = st.has_client_secrets ? 'Not signed in (OAuth client JSON ready).' : 'Pick your Desktop OAuth client_secret.json first.';
-      }
+      if (st.signed_in) el.textContent = `Signed in as ${st.email || 'Google User'}`;
+      else if (st.flow_state === 'pending_browser') el.textContent = 'Waiting for browser Google Sign-In...';
+      else el.textContent = st.has_client_secrets ? 'Not signed in (OAuth client JSON ready).' : 'Pick your Desktop OAuth client_secret.json first.';
       document.getElementById('setSpreadsheetId').value = st.spreadsheet_id || '';
       document.getElementById('sheetLinkBox').innerHTML = st.spreadsheet_url
         ? `Workbook: <a href="${st.spreadsheet_url}" target="_blank" style="color:#a78bfa;">Open Google Sheet</a>`
@@ -531,7 +897,7 @@
 
     async function initGoogleSheet() {
       try {
-        const res = await api('/auth/google/init-sheet', { method: 'POST' });
+        await api('/auth/google/init-sheet', { method: 'POST' });
         toast('Google Sheet created & synced!');
         loadAuthStatus();
       } catch (e) { toast(e.message); }
@@ -558,6 +924,9 @@
       document.getElementById('setQualityProfile').value = s.soulseek_quality_profile;
       document.getElementById('setSlskUser').value = s.soulseek_username || '';
       document.getElementById('setYtBrowser').value = s.youtube_cookies_from_browser || '';
+      document.getElementById('ytKeyHint').textContent = s.has_youtube_api_key
+        ? 'YouTube API key saved.'
+        : 'Not set — create a free API key in Google Cloud Credentials.';
       document.getElementById('setAiEnabled').checked = !!s.ai_worker_enabled;
       document.getElementById('setOllamaUrl').value = s.ai_worker_ollama_url || '';
       document.getElementById('setOllamaModel').value = s.ai_worker_ollama_model || '';
@@ -572,10 +941,11 @@
           watch_roots: roots,
           download_dir: document.getElementById('setDownloadDir').value,
           spreadsheet_id: document.getElementById('setSpreadsheetId').value,
+          youtube_api_key: document.getElementById('setYtApiKey').value || null,
+          youtube_cookies_from_browser: document.getElementById('setYtBrowser').value,
           soulseek_quality_profile: document.getElementById('setQualityProfile').value,
           soulseek_username: document.getElementById('setSlskUser').value,
           soulseek_password: document.getElementById('setSlskPass').value || null,
-          youtube_cookies_from_browser: document.getElementById('setYtBrowser').value,
           ai_worker_enabled: document.getElementById('setAiEnabled').checked,
           ai_worker_ollama_url: document.getElementById('setOllamaUrl').value,
           ai_worker_ollama_model: document.getElementById('setOllamaModel').value,
@@ -583,7 +953,9 @@
         }),
       });
       document.getElementById('setSlskPass').value = '';
+      document.getElementById('setYtApiKey').value = '';
       toast('Settings saved!');
+      loadSettings();
     }
 
     function escapeHtml(s) {

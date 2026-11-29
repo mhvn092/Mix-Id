@@ -118,6 +118,7 @@ class _SetsScreenState extends State<SetsScreen> {
                     DropdownMenuItem(value: 'LISTENING', child: Text('Listening')),
                     DropdownMenuItem(value: 'AMAZING', child: Text('Amazing')),
                     DropdownMenuItem(value: 'KEEP', child: Text('Keep')),
+                    DropdownMenuItem(value: 'ARCHIVED', child: Text('Archive')),
                     DropdownMenuItem(value: 'DELETE', child: Text('Delete')),
                   ],
                   onChanged: (v) => setState(() => _verdictFilter = v ?? ''),

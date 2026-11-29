@@ -21,6 +21,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _downloadDirCtrl = TextEditingController();
   final _slskUserCtrl = TextEditingController();
   final _slskPassCtrl = TextEditingController();
+  final _ytApiKeyCtrl = TextEditingController();
   final _ollamaUrlCtrl = TextEditingController();
   final _ollamaModelCtrl = TextEditingController();
   final _searxngUrlCtrl = TextEditingController();
@@ -107,6 +108,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'soulseek_quality_profile': _qualityProfile,
         'soulseek_username': _slskUserCtrl.text.trim(),
         if (_slskPassCtrl.text.isNotEmpty) 'soulseek_password': _slskPassCtrl.text,
+        if (_ytApiKeyCtrl.text.isNotEmpty) 'youtube_api_key': _ytApiKeyCtrl.text.trim(),
         'youtube_cookies_from_browser': _ytBrowser,
         'ai_worker_enabled': _aiEnabled,
         'ai_worker_ollama_url': _ollamaUrlCtrl.text.trim(),
@@ -276,6 +278,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     DropdownMenuItem(value: 'edge', child: Text('edge')),
                   ],
                   onChanged: (v) => setState(() => _ytBrowser = v ?? ''),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _ytApiKeyCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'YouTube Data API v3 Key (optional, VPN-safe)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
                 ),
                 SwitchListTile(
                   value: _aiEnabled,
