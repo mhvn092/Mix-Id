@@ -197,6 +197,112 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     }
   }
 
+  Future<void> _pickCueForMark(TimestampMark m) async {
+    if (_cues.isEmpty) return;
+    final ts = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
+    var query = '';
+    final picked = await showDialog<SetTracklistCue>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final q = query.trim().toLowerCase();
+          final filtered = _cues.where((c) {
+            if (q.isEmpty) return true;
+            return c.rawEntry.toLowerCase().contains(q) ||
+                c.parsedArtist.toLowerCase().contains(q) ||
+                c.parsedTitle.toLowerCase().contains(q);
+          }).toList()
+            ..sort((a, b) {
+              final da = a.cueStartSec == null ? 999999 : (a.cueStartSec! - m.startSec).abs();
+              final db = b.cueStartSec == null ? 999999 : (b.cueStartSec! - m.startSec).abs();
+              final aNear = da <= 90 ? 0 : 1;
+              final bNear = db <= 90 ? 0 : 1;
+              if (aNear != bNear) return aNear.compareTo(bNear);
+              return a.cueIndex.compareTo(b.cueIndex);
+            });
+          return AlertDialog(
+            title: Text('Pick Cue ID for $ts'),
+            content: SizedBox(
+              width: 520,
+              height: 420,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    decoration: const InputDecoration(
+                      hintText: 'Filter cues by artist, title, or timestamp...',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => setDialogState(() => query = v),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: ListView.separated(
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (_, i) {
+                        final cue = filtered[i];
+                        final cueTs = cue.cueStartSec != null
+                            ? formatSeconds(cue.cueStartSec!)
+                            : '#${cue.cueIndex + 1}';
+                        final label = (cue.parsedArtist.isNotEmpty && cue.parsedTitle.isNotEmpty)
+                            ? '${cue.parsedArtist} - ${cue.parsedTitle}'
+                            : cue.rawEntry;
+                        final isNear = cue.cueStartSec != null &&
+                            (cue.cueStartSec! - m.startSec).abs() <= 90;
+                        return ListTile(
+                          dense: true,
+                          title: Text('$cueTs — $label'),
+                          trailing: isNear
+                              ? const Chip(label: Text('Near'), visualDensity: VisualDensity.compact)
+                              : null,
+                          onTap: () => Navigator.of(ctx).pop(cue),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Cancel'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (picked == null) return;
+    var artist = picked.parsedArtist.trim();
+    var title = picked.parsedTitle.trim();
+    if (artist.isEmpty || title.isEmpty) {
+      final parts = picked.rawEntry.split(' - ');
+      if (parts.length >= 2) {
+        artist = parts.first.trim();
+        title = parts.sublist(1).join(' - ').trim();
+      } else {
+        artist = 'Unknown';
+        title = picked.rawEntry.trim();
+      }
+    }
+    try {
+      await widget.ctrl.engine.confirmMark(m.markId, artist: artist, title: title);
+      await widget.ctrl.refreshFromEngine();
+      await _loadDetail();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Confirmed $ts as $artist - $title')),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = 'Assign cue failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pendingCount = _marks.where((m) => m.status == 'PENDING' || m.status == 'UNIDENTIFIED').length;
@@ -365,33 +471,41 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                         ),
                         title: Text(trackLabel.isNotEmpty ? '$ts — $trackLabel' : ts),
                         subtitle: Text('${m.status}${m.userNote.isNotEmpty ? " • ${m.userNote}" : ""}'),
-                        trailing: isConfirmed
-                            ? Wrap(
-                                spacing: 6,
-                                children: [
-                                  if (ct != null) Chip(label: Text(ct.downloadState)),
-                                  const Chip(label: Text('✓ Confirmed')),
-                                ],
+                        trailing: Wrap(
+                          spacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (_cues.isNotEmpty && widget.ctrl.engineOnline)
+                              IconButton(
+                                tooltip: 'Pick ID from cues',
+                                icon: const Icon(Icons.playlist_add_check),
+                                onPressed: () => _pickCueForMark(m),
+                              ),
+                            if (isConfirmed) ...[
+                              if (ct != null) Chip(label: Text(ct.downloadState)),
+                              const Chip(label: Text('✓ Confirmed')),
+                            ] else if (m.status == 'UNRELEASED_ID')
+                              const Chip(label: Text('ID Watchlist'))
+                            else if (widget.ctrl.engineOnline &&
+                                (m.status == 'PENDING' || m.status == 'UNIDENTIFIED'))
+                              OutlinedButton(
+                                onPressed: () async {
+                                  try {
+                                    final res = await widget.ctrl.engine.resolveMark(m.markId);
+                                    await widget.ctrl.refreshFromEngine();
+                                    await _loadDetail();
+                                    final err = (res['error'] ?? '').toString();
+                                    if (err.isNotEmpty) setState(() => _error = err);
+                                  } catch (e) {
+                                    setState(() => _error = 'Identify failed: $e');
+                                  }
+                                },
+                                child: const Text('Identify'),
                               )
-                            : (m.status == 'UNRELEASED_ID'
-                                ? const Chip(label: Text('ID Watchlist'))
-                                : (widget.ctrl.engineOnline &&
-                                        (m.status == 'PENDING' || m.status == 'UNIDENTIFIED')
-                                    ? OutlinedButton(
-                                        onPressed: () async {
-                                          try {
-                                            final res = await widget.ctrl.engine.resolveMark(m.markId);
-                                            await widget.ctrl.refreshFromEngine();
-                                            await _loadDetail();
-                                            final err = (res['error'] ?? '').toString();
-                                            if (err.isNotEmpty) setState(() => _error = err);
-                                          } catch (e) {
-                                            setState(() => _error = 'Identify failed: $e');
-                                          }
-                                        },
-                                        child: const Text('Identify'),
-                                      )
-                                    : Chip(label: Text(m.status)))),
+                            else
+                              Chip(label: Text(m.status)),
+                          ],
+                        ),
                       );
                     }),
                     const Divider(height: 1),
