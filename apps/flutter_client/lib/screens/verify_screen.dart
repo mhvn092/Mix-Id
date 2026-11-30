@@ -220,12 +220,25 @@ class _VerifyScreenState extends State<VerifyScreen> {
                                   OutlinedButton(
                                     onPressed: () async {
                                       try {
-                                        final res = await widget.ctrl.engine.resliceMark(m.markId);
+                                        final res = await widget.ctrl.engine.resliceMark(m.markId, offsetShiftSec: -20);
                                         await widget.ctrl.refreshFromEngine();
                                         final err = (res['error'] ?? '').toString();
                                         if (err.isNotEmpty) widget.ctrl.reportError(err);
                                       } catch (e) {
-                                        widget.ctrl.reportError('Re-slice failed: $e');
+                                        widget.ctrl.reportError('Re-slice -20s failed: $e');
+                                      }
+                                    },
+                                    child: const Text('Re-slice -20s'),
+                                  ),
+                                  OutlinedButton(
+                                    onPressed: () async {
+                                      try {
+                                        final res = await widget.ctrl.engine.resliceMark(m.markId, offsetShiftSec: 20);
+                                        await widget.ctrl.refreshFromEngine();
+                                        final err = (res['error'] ?? '').toString();
+                                        if (err.isNotEmpty) widget.ctrl.reportError(err);
+                                      } catch (e) {
+                                        widget.ctrl.reportError('Re-slice +20s failed: $e');
                                       }
                                     },
                                     child: const Text('Re-slice +20s'),
