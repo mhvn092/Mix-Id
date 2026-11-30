@@ -89,7 +89,7 @@ def resolve_cues_with_transition_window(
 
         if in_range or near_start or near_end:
             dist = 0 if in_range else min(abs(target_sec - start), abs(target_sec - end))
-            conf = 0.92 if in_range and not near_start and not near_end else max(0.55, 0.88 - dist / 100.0)
+            conf = 0.92 if in_range else max(0.55, 0.88 - dist / 100.0)
             if cue.cue_index not in seen_indices:
                 hits.append(TracklistHit(cue=cue, proximity_sec=dist, confidence=round(conf, 2)))
                 seen_indices.add(cue.cue_index)
