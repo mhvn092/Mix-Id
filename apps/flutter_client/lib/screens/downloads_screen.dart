@@ -16,11 +16,13 @@ class DownloadsScreen extends StatefulWidget {
 
 class _DownloadsScreenState extends State<DownloadsScreen> {
   String _stateFilter = 'QUEUED';
+  String _query = '';
   bool _runningSldl = false;
   bool _syncingDownloads = false;
   String _sldlLogs = '';
   Timer? _pollTimer;
   final PreviewPlayer _player = PreviewPlayer();
+  final TextEditingController _searchCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -34,6 +36,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   void dispose() {
     _pollTimer?.cancel();
     _player.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -131,12 +134,42 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final list = widget.ctrl.tracks
-        .where((t) => _stateFilter.isEmpty || t.downloadState == _stateFilter)
-        .toList();
+    final q = _query.trim().toLowerCase();
+    final list = widget.ctrl.tracks.where((t) {
+      if (_stateFilter.isNotEmpty && t.downloadState != _stateFilter) return false;
+      if (q.isEmpty) return true;
+      return t.canonicalArtist.toLowerCase().contains(q) ||
+          t.canonicalTitle.toLowerCase().contains(q) ||
+          t.mixOrVersion.toLowerCase().contains(q) ||
+          t.soulseekQuery.toLowerCase().contains(q) ||
+          t.downloadedRelPath.toLowerCase().contains(q);
+    }).toList();
 
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+          child: TextField(
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Search artist, track, Soulseek query, or downloaded file...',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
+              border: const OutlineInputBorder(),
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _query = v),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.all(12),
           child: Wrap(
