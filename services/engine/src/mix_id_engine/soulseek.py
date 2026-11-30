@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import re
 import shutil
 import subprocess
 import threading
@@ -11,6 +12,42 @@ from mix_id_engine.db import MixDatabase
 from mix_id_engine.models import DownloadState, QualityProfile, Track
 
 BANNED_SET_KEYWORDS = ("live set", "boiler room", "tomorrowland", "full set", "continuous mix")
+AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".opus", ".ogg", ".aac"}
+
+
+def _norm_match_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def _parse_sockseek_indexes(
+    dl_dir: Path,
+) -> tuple[dict[tuple[str, str], Path], dict[str, list[tuple[str, Path]]], list[str]]:
+    """Read sockseek _index.csv files under dl_dir into lookup maps + failed item summaries."""
+    by_artist_title: dict[tuple[str, str], Path] = {}
+    by_title: dict[str, list[tuple[str, Path]]] = {}
+    failed: list[str] = []
+
+    for idx_path in sorted(dl_dir.rglob("_index.csv")):
+        try:
+            with idx_path.open("r", encoding="utf-8", errors="replace", newline="") as f:
+                for row in csv.DictReader(f):
+                    rel_fp = (row.get("filepath") or "").strip()
+                    artist = (row.get("artist") or "").strip()
+                    title = (row.get("title") or "").strip()
+                    state = (row.get("state") or "").strip()
+                    reason = (row.get("failurereason") or "").strip()
+                    if rel_fp and state in {"3", ""}:
+                        resolved = (idx_path.parent / rel_fp).resolve()
+                        if resolved.is_file() and not resolved.name.endswith(".incomplete"):
+                            na = _norm_match_text(artist)
+                            nt = _norm_match_text(title)
+                            by_artist_title.setdefault((na, nt), resolved)
+                            by_title.setdefault(nt, []).append((na, resolved))
+                    elif state == "2" and (artist or title):
+                        failed.append(f"{artist} - {title} (sockseek reason={reason})")
+        except OSError:
+            continue
+    return by_artist_title, by_title, failed
 
 
 def resolve_soulseek_binary(cfg: AppConfig) -> str | None:
@@ -137,24 +174,60 @@ def _redact_cmd(cmd: list[str]) -> str:
     return " ".join(redacted)
 
 
-def _match_downloaded_tracks(
+def _match_downloaded_tracks_detailed(
     cfg: AppConfig, db: MixDatabase, dl_dir: Path, tracks: list[Track]
-) -> int:
-    """Match downloaded audio files in dl_dir back to queued tracks and update DB + m3u8."""
-    downloaded_count = 0
-    audio_files = [p for p in dl_dir.rglob("*") if p.is_file()]
+) -> dict[str, object]:
+    """Match downloaded audio files (via _index.csv + filename scan) back to tracks."""
+    by_at, by_title, index_failed = _parse_sockseek_indexes(dl_dir)
+    audio_files = [
+        p
+        for p in dl_dir.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in AUDIO_EXTS
+        and not p.name.endswith(".incomplete")
+    ]
+    matched_items: list[str] = []
+    unmatched_items: list[str] = []
+
     for t in tracks:
-        needle = f"{t.canonical_artist} {t.canonical_title}".lower()
-        tokens = [tok for tok in needle.split() if len(tok) > 2]
-        match = next(
-            (
-                p
-                for p in audio_files
-                if all(tok in p.stem.lower() for tok in tokens[:3])
-                and not any(bad in p.stem.lower() for bad in BANNED_SET_KEYWORDS)
-            ),
-            None,
+        title_full = (
+            f"{t.canonical_title} ({t.mix_or_version})"
+            if t.mix_or_version
+            else t.canonical_title
         )
+        na = _norm_match_text(t.canonical_artist)
+        nt_full = _norm_match_text(title_full)
+        nt_base = _norm_match_text(t.canonical_title)
+
+        match = by_at.get((na, nt_full)) or by_at.get((na, nt_base))
+        if not match:
+            for nt_try in (nt_full, nt_base):
+                candidates = by_title.get(nt_try, [])
+                if len(candidates) == 1:
+                    match = candidates[0][1]
+                    break
+                for cand_artist, cand_path in candidates:
+                    if cand_artist and (cand_artist in na or na in cand_artist):
+                        match = cand_path
+                        break
+                if match:
+                    break
+        if not match:
+            title_tokens = [tok for tok in nt_base.split() if len(tok) > 2]
+            all_tokens = [tok for tok in f"{na} {nt_base}".split() if len(tok) > 2]
+            match = next(
+                (
+                    p
+                    for p in audio_files
+                    if (
+                        (len(all_tokens) >= 2 and all(tok in _norm_match_text(p.stem) for tok in all_tokens[:3]))
+                        or (len(title_tokens) >= 2 and all(tok in _norm_match_text(p.stem) for tok in title_tokens))
+                    )
+                    and not any(bad in p.stem.lower() for bad in BANNED_SET_KEYWORDS)
+                ),
+                None,
+            )
+
         if match:
             if cfg.soulseek.transcode_flac_to_mp3_320 and match.suffix.lower() in {
                 ".flac",
@@ -176,15 +249,64 @@ def _match_downloaded_tracks(
                 )
                 if mp3_out.exists():
                     match = mp3_out
+            rel_path = str(match.relative_to(dl_dir.resolve())) if match.is_relative_to(dl_dir.resolve()) else match.name
             db.update_track_download_state(
                 t.track_id,
                 DownloadState.DOWNLOADED,
-                str(match.relative_to(dl_dir)),
+                rel_path,
             )
-            downloaded_count += 1
+            matched_items.append(f"✓ {t.canonical_artist} - {title_full} -> {rel_path}")
+        else:
+            unmatched_items.append(f"✗ {t.canonical_artist} - {title_full}")
+
     all_downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
     export_m3u8_playlist(all_downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
-    return downloaded_count
+    return {
+        "matched": len(matched_items),
+        "unmatched": len(unmatched_items),
+        "matched_items": matched_items,
+        "unmatched_items": unmatched_items,
+        "index_failed": index_failed,
+    }
+
+
+def _match_downloaded_tracks(
+    cfg: AppConfig, db: MixDatabase, dl_dir: Path, tracks: list[Track]
+) -> int:
+    """Match downloaded audio files in dl_dir back to queued tracks and update DB + m3u8."""
+    res = _match_downloaded_tracks_detailed(cfg, db, dl_dir, tracks)
+    return int(res["matched"])
+
+
+def sync_downloaded_tracks(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
+    """Scan download_dir & sockseek _index.csv right now to link downloaded files to DB tracks."""
+    dl_dir = Path(cfg.download_dir).expanduser()
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    queued = db.list_tracks(download_state=DownloadState.QUEUED)
+    unlinked_downloaded = [
+        t
+        for t in db.list_tracks(download_state=DownloadState.DOWNLOADED)
+        if not t.downloaded_rel_path or not (dl_dir / t.downloaded_rel_path).exists()
+    ]
+    targets = queued + unlinked_downloaded
+    res = _match_downloaded_tracks_detailed(cfg, db, dl_dir, targets)
+    lines = [
+        f"Scanned {dl_dir} (_index.csv + audio files) against {len(targets)} track(s):",
+        f"Matched: {res['matched']} | Not downloaded yet: {res['unmatched']}",
+    ]
+    for item in res["matched_items"]:  # type: ignore[attr-defined]
+        lines.append(item)
+    for item in res["unmatched_items"]:  # type: ignore[attr-defined]
+        lines.append(item)
+    if res["index_failed"]:
+        lines.append("--- Sockseek index failures ---")
+        lines.extend(res["index_failed"])  # type: ignore[arg-type]
+    return {
+        "checked": len(targets),
+        "matched": res["matched"],
+        "unmatched": res["unmatched"],
+        "logs": "\n".join(lines),
+    }
 
 
 _SLDL_LOCK = threading.Lock()
@@ -291,11 +413,16 @@ def start_sldl_background(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
                     if raw_line.strip():
                         _append_sldl_log(raw_line)
             rc = proc.wait()
-            downloaded_count = _match_downloaded_tracks(cfg, thread_db, dl_dir, tracks) if rc == 0 else 0
-            err_msg = "" if rc == 0 else f"sldl exited with code {rc}"
+            summary = _match_downloaded_tracks_detailed(cfg, thread_db, dl_dir, tracks)
+            downloaded_count = int(summary["matched"])
+            err_msg = "" if (rc == 0 or downloaded_count > 0) else f"sldl exited with code {rc}"
             _append_sldl_log(
                 f"exit code: {rc} | Matched {downloaded_count}/{len(tracks)} queued track(s) in {dl_dir}"
             )
+            for item in summary["matched_items"]:  # type: ignore[attr-defined]
+                _append_sldl_log(item)
+            for item in summary["unmatched_items"]:  # type: ignore[attr-defined]
+                _append_sldl_log(item)
             with _SLDL_LOCK:
                 _SLDL_STATE.update(
                     {

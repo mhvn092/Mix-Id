@@ -317,6 +317,14 @@ class EngineClient {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> syncSoulseekDownloads() async {
+    final res = await _http.post(_u('/soulseek/sync'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  String trackAudioUrl(String trackId) => _u('/tracks/$trackId/audio').toString();
+
   // --- In-App OAuth & Settings ---
 
   Future<AuthStatus> getGoogleAuthStatus() async {

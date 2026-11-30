@@ -403,3 +403,46 @@ def test_sockseek_and_sldl_cli_args(tmp_path: Path) -> None:
     sldl_args = build_sldl_args(cfg, csv_path, dl_dir, binary_path="sldl")
     assert sldl_args[0] == "sldl"
     assert "--path" in sldl_args
+
+
+def test_sync_downloaded_tracks_uses_sockseek_index_and_serves_audio(tmp_path: Path) -> None:
+    dl_dir = tmp_path / "dl"
+    q_dir = dl_dir / "sldl_queue"
+    q_dir.mkdir(parents=True)
+    audio_file = q_dir / "0105 - Explore Your Future.flac"
+    audio_file.write_bytes(b"fake flac bytes")
+    (q_dir / "_index.csv").write_text(
+        "filepath,artist,album,title,length,tracktype,state,failurereason\n"
+        "./0105 - Explore Your Future.flac,Anyma,,Explore Your Future,-1,0,3,0\n"
+        ",Fred again.. & Rampa,,The Longest,-1,0,2,9\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(
+        project_root=tmp_path,
+        data_dir=str(tmp_path / "data"),
+        download_dir=str(dl_dir),
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        s = client.post("/sets", json={"title": "Mix", "artist": "DJ"}).json()
+        m1 = client.post(f"/sets/{s['set_id']}/marks", json={"start_sec": 60, "rating": 2}).json()
+        m2 = client.post(f"/sets/{s['set_id']}/marks", json={"start_sec": 120, "rating": 2}).json()
+        client.post(f"/marks/{m1['mark_id']}/confirm", json={"artist": "Anyma", "title": "Explore Your Future"})
+        client.post(f"/marks/{m2['mark_id']}/confirm", json={"artist": "Fred again.. & Rampa", "title": "The Longest"})
+
+        sync_res = client.post("/soulseek/sync")
+        assert sync_res.status_code == 200
+        body = sync_res.json()
+        assert body["matched"] == 1
+        assert body["unmatched"] == 1
+        assert "The Longest" in body["logs"]
+
+        tracks = client.get("/tracks").json()
+        matched_t = next(t for t in tracks if t["canonical_title"] == "Explore Your Future")
+        assert matched_t["download_state"] == "DOWNLOADED"
+        assert matched_t["downloaded_rel_path"] == "sldl_queue/0105 - Explore Your Future.flac"
+
+        audio_res = client.get(f"/tracks/{matched_t['track_id']}/audio")
+        assert audio_res.status_code == 200
+        assert audio_res.content == b"fake flac bytes"

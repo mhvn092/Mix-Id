@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../models/mix_models.dart';
+import '../services/preview_player.dart';
 import '../state/app_controller.dart';
 
 class DownloadsScreen extends StatefulWidget {
@@ -15,8 +17,10 @@ class DownloadsScreen extends StatefulWidget {
 class _DownloadsScreenState extends State<DownloadsScreen> {
   String _stateFilter = 'QUEUED';
   bool _runningSldl = false;
+  bool _syncingDownloads = false;
   String _sldlLogs = '';
   Timer? _pollTimer;
+  final PreviewPlayer _player = PreviewPlayer();
 
   @override
   void initState() {
@@ -29,7 +33,50 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   @override
   void dispose() {
     _pollTimer?.cancel();
+    _player.dispose();
     super.dispose();
+  }
+
+  Future<void> _playTrack(Track t) async {
+    final key = t.trackId;
+    if (_player.value == key) {
+      await _player.stop();
+      return;
+    }
+    final url = (t.downloadState == 'DOWNLOADED' && t.downloadedRelPath.isNotEmpty && widget.ctrl.engineOnline)
+        ? widget.ctrl.engine.trackAudioUrl(t.trackId)
+        : t.previewUrl;
+    if (url.isEmpty) {
+      widget.ctrl.reportError('No audio file or preview URL available for this track.');
+      return;
+    }
+    try {
+      await _player.play(key, url);
+    } catch (e) {
+      widget.ctrl.reportError('Audio playback failed: $e');
+    }
+  }
+
+  Future<void> _matchDownloaded() async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _syncingDownloads = true);
+    try {
+      final res = await widget.ctrl.engine.syncSoulseekDownloads();
+      await widget.ctrl.refreshFromEngine();
+      final logs = (res['logs'] ?? '').toString().trim();
+      if (mounted) {
+        setState(() {
+          if (logs.isNotEmpty) _sldlLogs = logs;
+        });
+        messenger.showSnackBar(
+          SnackBar(content: Text('Matched ${res['matched']}/${res['checked']} downloaded track(s)')),
+        );
+      }
+    } catch (e) {
+      widget.ctrl.reportError('Match downloads failed: $e');
+    } finally {
+      if (mounted) setState(() => _syncingDownloads = false);
+    }
   }
 
   Future<void> _syncSldlStatus() async {
@@ -160,6 +207,17 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   },
                   child: const Text('Export .m3u8'),
                 ),
+                OutlinedButton.icon(
+                  onPressed: _syncingDownloads ? null : _matchDownloaded,
+                  icon: _syncingDownloads
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync),
+                  label: const Text('Match Downloaded'),
+                ),
                 FilledButton.icon(
                   onPressed: _runningSldl
                       ? null
@@ -257,13 +315,43 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   separatorBuilder: (_, __) => const Divider(height: 1),
                   itemBuilder: (ctx, i) {
                     final t = list[i];
+                    final canPlay = (t.downloadState == 'DOWNLOADED' &&
+                            t.downloadedRelPath.isNotEmpty &&
+                            widget.ctrl.engineOnline) ||
+                        t.previewUrl.isNotEmpty;
+                    final subtitleParts = <String>[
+                      if (t.soulseekQuery.isNotEmpty) t.soulseekQuery else t.trackKind,
+                      if (t.downloadedRelPath.isNotEmpty) t.downloadedRelPath,
+                    ];
                     return ListTile(
-                      leading: Text(
-                        t.maxRating > 0 ? '★' * t.maxRating : 'OK',
-                        style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+                      leading: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ValueListenableBuilder<String?>(
+                            valueListenable: _player,
+                            builder: (_, playingKey, __) {
+                              final isPlaying = playingKey == t.trackId;
+                              return IconButton(
+                                tooltip: !canPlay
+                                    ? 'No local file or preview'
+                                    : (isPlaying ? 'Stop' : 'Play'),
+                                onPressed: canPlay ? () => _playTrack(t) : null,
+                                icon: Icon(isPlaying ? Icons.stop : Icons.play_arrow),
+                              );
+                            },
+                          ),
+                          Text(
+                            t.maxRating > 0 ? '★' * t.maxRating : 'OK',
+                            style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+                          ),
+                        ],
                       ),
                       title: Text('${t.canonicalArtist} - ${t.canonicalTitle}'),
-                      subtitle: Text(t.soulseekQuery.isNotEmpty ? t.soulseekQuery : t.trackKind),
+                      subtitle: Text(
+                        subtitleParts.join(' • '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                       trailing: Wrap(
                         spacing: 6,
                         crossAxisAlignment: WrapCrossAlignment.center,

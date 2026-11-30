@@ -61,6 +61,7 @@ from mix_id_engine.soulseek import (
     export_soulseek_csv,
     get_sldl_status,
     start_sldl_background,
+    sync_downloaded_tracks,
 )
 from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
 
@@ -907,6 +908,21 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     @app.get("/soulseek/status")
     def soulseek_status() -> dict[str, object]:
         return get_sldl_status()
+
+    @app.post("/soulseek/sync")
+    def soulseek_sync() -> dict[str, object]:
+        return sync_downloaded_tracks(app_cfg, db)
+
+    @app.get("/tracks/{track_id}/audio")
+    def get_track_audio(track_id: str) -> FileResponse:
+        t = db.get_track(track_id)
+        if not t or not t.downloaded_rel_path:
+            raise HTTPException(status_code=404, detail="Downloaded audio not found")
+        dl_dir = Path(app_cfg.download_dir).expanduser().resolve()
+        audio_path = (dl_dir / t.downloaded_rel_path).resolve()
+        if not audio_path.is_relative_to(dl_dir) or not audio_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Audio file missing: {t.downloaded_rel_path}")
+        return FileResponse(audio_path, filename=audio_path.name)
 
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:
