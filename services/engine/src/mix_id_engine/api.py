@@ -461,11 +461,11 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         return {"set": s, "cues_found": len(cues), "extract_error": extract_error}
 
     @app.post("/sets/{set_id}/extract-tracklist")
-    async def extract_set_tracklist(set_id: str) -> dict[str, object]:
+    async def extract_set_tracklist(set_id: str, force: bool = False) -> dict[str, object]:
         s = db.get_set(set_id)
         if not s:
             raise HTTPException(status_code=404, detail="Set not found")
-        cues, yt_err = await ensure_set_tracklist(app_cfg, db, s, force=True)
+        cues, yt_err = await ensure_set_tracklist(app_cfg, db, s, force=force)
         source_used = cues[0].source_url if cues and cues[0].source_url else s.source_url
         if cues:
             db.replace_set_tracklist(s.set_id, cues)
