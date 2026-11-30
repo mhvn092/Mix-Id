@@ -73,7 +73,10 @@ def resolve_cues_with_transition_window(
     cues: list[SetTracklistCue], target_sec: int, window_sec: int = 45
 ) -> list[TracklistHit]:
     """Map timestamp T against cues, surfacing both outgoing & incoming tracks within ±45s blends."""
-    timed = [c for c in cues if c.cue_start_sec is not None]
+    timed = sorted(
+        (c for c in cues if c.cue_start_sec is not None),
+        key=lambda c: (c.cue_start_sec or 0, c.cue_index),
+    )
     if not timed:
         return []
 
@@ -82,13 +85,20 @@ def resolve_cues_with_transition_window(
 
     for idx, cue in enumerate(timed):
         start = cue.cue_start_sec or 0
-        end = cue.cue_end_sec if cue.cue_end_sec is not None else 10**9
-        in_range = start <= target_sec < end
+        # Derive end from cue_end_sec, or the next cue with a strictly greater start time.
+        end = cue.cue_end_sec
+        if end is None:
+            for nxt in timed[idx + 1 :]:
+                if (nxt.cue_start_sec or 0) > start:
+                    end = nxt.cue_start_sec
+                    break
+        effective_end = end if end is not None else 10**9
+        in_range = start <= target_sec < effective_end
         near_start = abs(target_sec - start) <= window_sec
-        near_end = cue.cue_end_sec is not None and abs(target_sec - end) <= window_sec
+        near_end = end is not None and abs(target_sec - end) <= window_sec
 
         if in_range or near_start or near_end:
-            dist = 0 if in_range else min(abs(target_sec - start), abs(target_sec - end))
+            dist = 0 if in_range else min(abs(target_sec - start), abs(target_sec - effective_end))
             conf = 0.92 if in_range else max(0.55, 0.88 - dist / 100.0)
             if cue.cue_index not in seen_indices:
                 hits.append(TracklistHit(cue=cue, proximity_sec=dist, confidence=round(conf, 2)))
