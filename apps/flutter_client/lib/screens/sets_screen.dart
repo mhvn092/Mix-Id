@@ -252,18 +252,33 @@ class _SetsScreenState extends State<SetsScreen> {
   @override
   Widget build(BuildContext context) {
     final rows = widget.ctrl.enrichedSets;
+    bool isActive(EnrichedSetRow r) =>
+        r.set.verdict != 'ARCHIVED' && r.set.verdict != 'DELETED';
+    bool isIded(EnrichedSetRow r) =>
+        isActive(r) && r.marksCount > 0 && r.confirmedCount == r.marksCount;
+    bool isFavsDownloaded(EnrichedSetRow r) =>
+        isActive(r) && r.marksCount > 0 && r.undownloadedCount == 0;
+    bool isIdedAndDownloaded(EnrichedSetRow r) =>
+        isIded(r) && isFavsDownloaded(r);
+
     final counts = <String, int>{
       'unlistened': rows.where((r) => r.subtabCategory == 'unlistened').length,
       'in_progress': rows.where((r) => r.subtabCategory == 'in_progress').length,
       'listened': rows.where((r) => r.subtabCategory == 'listened').length,
-      'ready': rows.where((r) => r.readyToArchive).length,
+      'ided': rows.where(isIded).length,
+      'favs_downloaded': rows.where(isFavsDownloaded).length,
+      'ready': rows.where(isIdedAndDownloaded).length,
       'archive': rows.where((r) => r.subtabCategory == 'archive').length,
       'all': rows.length,
     };
 
     final filtered = rows.where((r) {
-      if (_subtab == 'ready') {
-        if (!r.readyToArchive) return false;
+      if (_subtab == 'ided') {
+        if (!isIded(r)) return false;
+      } else if (_subtab == 'favs_downloaded') {
+        if (!isFavsDownloaded(r)) return false;
+      } else if (_subtab == 'ready') {
+        if (!isIdedAndDownloaded(r)) return false;
       } else if (_subtab != 'all' && r.subtabCategory != _subtab) {
         return false;
       }
@@ -316,6 +331,8 @@ class _SetsScreenState extends State<SetsScreen> {
                   ('unlistened', 'Unlistened'),
                   ('in_progress', 'In Progress'),
                   ('listened', 'Listened / Active'),
+                  ('ided', 'IDed'),
+                  ('favs_downloaded', 'Favs Downloaded'),
                   ('ready', 'IDed & Downloaded'),
                   ('archive', 'Archive'),
                 ]) ...[
@@ -378,6 +395,7 @@ class _SetsScreenState extends State<SetsScreen> {
                             ? s.localRelPath
                             : (s.sourceUrl.isNotEmpty ? s.sourceUrl : 'Doc entry (no local file)'),
                         if (r.marksCount > 0) '${r.confirmedCount}/${r.marksCount} marks done',
+                        if (r.marksCount > 0 && r.undownloadedCount > 0) '${r.undownloadedCount} fav(s) to download',
                         if (r.cuesCount > 0) '${r.cuesCount} cues',
                         if (r.readyToArchive) 'Ready for Archive',
                       ];
