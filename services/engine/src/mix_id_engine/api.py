@@ -131,7 +131,11 @@ class SaveCutRequest(BaseModel):
 
 
 class UpdateTrackRequest(BaseModel):
-    download_state: DownloadState
+    download_state: DownloadState | None = None
+    canonical_artist: str | None = None
+    canonical_title: str | None = None
+    mix_or_version: str | None = None
+    track_kind: TrackKind | None = None
 
 
 class ClientSecretsRequest(BaseModel):
@@ -602,7 +606,7 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         return {"set": db.get_set(set_id), **summary}
 
     @app.post("/marks/{mark_id}/resolve")
-    async def resolve_mark(mark_id: str) -> dict[str, object]:
+    async def resolve_mark(mark_id: str, shazam_only: bool = False) -> dict[str, object]:
         m = db.get_mark(mark_id)
         if not m:
             raise HTTPException(status_code=404, detail="Mark not found")
@@ -612,7 +616,16 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         err = ""
         cands = []
         try:
-            cands = await resolve_mark_stages_0_to_3(app_cfg, db, s, m)
+            cands = await resolve_mark_stages_0_to_3(
+                app_cfg,
+                db,
+                s,
+                m,
+                skip_tracklist=shazam_only,
+                allow_shazam=True,
+            )
+            if shazam_only and not cands:
+                err = "Shazam found no match for this timestamp snippet."
         except Exception as exc:
             err = str(exc)
         return {"mark": db.get_mark(mark_id), "candidates": cands, "error": err}
@@ -864,12 +877,43 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         t = db.get_track(track_id)
         if not t:
             raise HTTPException(status_code=404, detail="Track not found")
-        if req.download_state == DownloadState.QUEUED:
+        artist = req.canonical_artist.strip() if req.canonical_artist is not None else t.canonical_artist
+        title = req.canonical_title.strip() if req.canonical_title is not None else t.canonical_title
+        mix_ver = req.mix_or_version.strip() if req.mix_or_version is not None else t.mix_or_version
+        kind = req.track_kind if req.track_kind is not None else t.track_kind
+        has_meta_edit = any(
+            v is not None
+            for v in (req.canonical_artist, req.canonical_title, req.mix_or_version, req.track_kind)
+        )
+        if has_meta_edit:
+            query = (
+                f"{artist} - {title}{f' ({mix_ver})' if mix_ver else ''}".strip(" -")
+                if kind != TrackKind.UNRELEASED_ID and title
+                else ""
+            )
+            t = t.model_copy(
+                update={
+                    "canonical_artist": artist,
+                    "canonical_title": title,
+                    "mix_or_version": mix_ver,
+                    "track_kind": kind,
+                    "soulseek_query": query,
+                    "updated_at": utc_now_iso(),
+                }
+            )
+            db.update_track_metadata(t)
+        target_state = req.download_state
+        if target_state is None and req.track_kind is not None:
+            if kind == TrackKind.UNRELEASED_ID:
+                target_state = DownloadState.WATCHLIST_ID
+            elif t.download_state == DownloadState.WATCHLIST_ID:
+                target_state = DownloadState.NOT_QUEUED
+        if target_state == DownloadState.QUEUED:
             if t.track_kind == TrackKind.UNRELEASED_ID or not t.canonical_title.strip():
                 raise HTTPException(status_code=422, detail="Choose an identified track to queue")
             db.queue_track(t)
-        else:
-            db.update_track_download_state(track_id, req.download_state, t.downloaded_rel_path)
+        elif target_state is not None:
+            db.update_track_download_state(track_id, target_state, t.downloaded_rel_path)
         return db.get_track(track_id)
 
     @app.post("/tracks/check-ids")
@@ -923,6 +967,30 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         if not audio_path.is_relative_to(dl_dir) or not audio_path.is_file():
             raise HTTPException(status_code=404, detail=f"Audio file missing: {t.downloaded_rel_path}")
         return FileResponse(audio_path, filename=audio_path.name)
+
+    @app.get("/tracks/{track_id}/preview", response_model=None)
+    async def get_track_preview(track_id: str) -> Response:
+        t = db.get_track(track_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="Track not found")
+        if t.downloaded_rel_path:
+            dl_dir = Path(app_cfg.download_dir).expanduser().resolve()
+            audio_path = (dl_dir / t.downloaded_rel_path).resolve()
+            if audio_path.is_relative_to(dl_dir) and audio_path.is_file():
+                return FileResponse(audio_path, filename=audio_path.name)
+        if t.track_kind != TrackKind.UNRELEASED_ID and t.canonical_title.strip():
+            try:
+                return await _track_preview(t)
+            except HTTPException as exc:
+                if exc.status_code not in {404, 502}:
+                    raise
+        linked_mark = next(
+            (m for m in db.list_marks() if m.confirmed_track_id == track_id),
+            None,
+        )
+        if linked_mark is None:
+            raise HTTPException(status_code=404, detail="No audio file, preview, or mix snippet available")
+        return await asyncio.to_thread(get_snippet, linked_mark.mark_id)
 
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:

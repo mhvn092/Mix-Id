@@ -672,6 +672,25 @@ class MixDatabase:
         )
         self.conn.commit()
 
+    def update_track_metadata(self, track: Track) -> None:
+        self.conn.execute(
+            """
+            UPDATE tracks SET canonical_artist = ?, canonical_title = ?, mix_or_version = ?,
+                track_kind = ?, soulseek_query = ?, updated_at = ?, dirty = 1
+            WHERE track_id = ?
+            """,
+            (
+                track.canonical_artist,
+                track.canonical_title,
+                track.mix_or_version,
+                track.track_kind.value,
+                track.soulseek_query,
+                utc_now_iso(),
+                track.track_id,
+            ),
+        )
+        self.conn.commit()
+
     def list_tracks(self, download_state: DownloadState | None = None) -> list[Track]:
         if download_state is not None:
             rows = self.conn.execute(
@@ -828,7 +847,7 @@ class MixDatabase:
                 SUM(CASE WHEN m.status = 'NEEDS_REVIEW' THEN 1 ELSE 0 END) AS review_cnt,
                 SUM(
                     CASE WHEN m.rating >= 2 AND (
-                        t.track_id IS NULL OR t.download_state NOT IN ('DOWNLOADED','SNIPPET_ARCHIVED','SKIPPED')
+                        t.track_id IS NULL OR t.download_state NOT IN ('DOWNLOADED','SNIPPET_ARCHIVED','SKIPPED','WATCHLIST_ID')
                     ) THEN 1 ELSE 0 END
                 ) AS undownloaded_cnt
             FROM marks m
@@ -850,7 +869,8 @@ class MixDatabase:
             review = int(m.get("review_cnt") or 0)
             undl = int(m.get("undownloaded_cnt") or 0)
             ready = (
-                s.verdict in {SetVerdict.KEEP, SetVerdict.AMAZING, SetVerdict.DELETE}
+                s.verdict != SetVerdict.ARCHIVED
+                and s.verdict != SetVerdict.DELETED
                 and (total > 0 or s.no_download_set)
                 and pending == 0
                 and review == 0

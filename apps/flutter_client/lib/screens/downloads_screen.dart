@@ -46,8 +46,8 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       await _player.stop();
       return;
     }
-    final url = (t.downloadState == 'DOWNLOADED' && t.downloadedRelPath.isNotEmpty && widget.ctrl.engineOnline)
-        ? widget.ctrl.engine.trackAudioUrl(t.trackId)
+    final url = widget.ctrl.engineOnline
+        ? widget.ctrl.engine.trackPreviewUrl(t.trackId)
         : t.previewUrl;
     if (url.isEmpty) {
       widget.ctrl.reportError('No audio file or preview URL available for this track.');
@@ -57,6 +57,82 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
       await _player.play(key, url);
     } catch (e) {
       widget.ctrl.reportError('Audio playback failed: $e');
+    }
+  }
+
+  Future<void> _editTrack(Track t) async {
+    final artistCtrl = TextEditingController(text: t.canonicalArtist);
+    final titleCtrl = TextEditingController(text: t.canonicalTitle);
+    final mixCtrl = TextEditingController(text: t.mixOrVersion);
+    var kind = t.trackKind;
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Edit / Mark Track'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: artistCtrl,
+                  decoration: const InputDecoration(labelText: 'Artist', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(labelText: 'Title', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: mixCtrl,
+                  decoration: const InputDecoration(labelText: 'Mix / Remix (optional)', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: kind,
+                  decoration: const InputDecoration(labelText: 'Track Kind', border: OutlineInputBorder(), isDense: true),
+                  items: const [
+                    DropdownMenuItem(value: 'RELEASED', child: Text('RELEASED')),
+                    DropdownMenuItem(value: 'BOOTLEG_VIP', child: Text('BOOTLEG_VIP')),
+                    DropdownMenuItem(value: 'MASHUP', child: Text('MASHUP')),
+                    DropdownMenuItem(value: 'UNRELEASED_ID', child: Text('UNRELEASED_ID (Watchlist)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => kind = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            OutlinedButton(onPressed: () => Navigator.of(ctx).pop('save'), child: const Text('Save')),
+            if (kind != 'UNRELEASED_ID')
+              FilledButton(onPressed: () => Navigator.of(ctx).pop('queue'), child: const Text('Save & Queue')),
+          ],
+        ),
+      ),
+    );
+    final artist = artistCtrl.text.trim();
+    final title = titleCtrl.text.trim();
+    final mix = mixCtrl.text.trim();
+    artistCtrl.dispose();
+    titleCtrl.dispose();
+    mixCtrl.dispose();
+    if (action == null) return;
+    try {
+      await widget.ctrl.engine.updateTrack(t.trackId, {
+        'canonical_artist': artist,
+        'canonical_title': title,
+        'mix_or_version': mix,
+        'track_kind': kind,
+        if (action == 'queue') 'download_state': 'QUEUED',
+      });
+      await widget.ctrl.refreshFromEngine();
+    } catch (e) {
+      widget.ctrl.reportError('Update track failed: $e');
     }
   }
 
@@ -348,10 +424,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   separatorBuilder: (_, __) => const Divider(height: 1),
                   itemBuilder: (ctx, i) {
                     final t = list[i];
-                    final canPlay = (t.downloadState == 'DOWNLOADED' &&
-                            t.downloadedRelPath.isNotEmpty &&
-                            widget.ctrl.engineOnline) ||
-                        t.previewUrl.isNotEmpty;
+                    final canPlay = widget.ctrl.engineOnline || t.previewUrl.isNotEmpty;
                     final subtitleParts = <String>[
                       if (t.soulseekQuery.isNotEmpty) t.soulseekQuery else t.trackKind,
                       if (t.downloadedRelPath.isNotEmpty) t.downloadedRelPath,
@@ -390,6 +463,12 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Chip(label: Text(t.downloadState)),
+                          if (widget.ctrl.engineOnline)
+                            IconButton(
+                              tooltip: 'Edit / Mark Released',
+                              icon: const Icon(Icons.edit),
+                              onPressed: () => _editTrack(t),
+                            ),
                           if (widget.ctrl.engineOnline && t.canQueue)
                             OutlinedButton(
                               onPressed: () => _updateTrack(t.trackId, 'QUEUED'),

@@ -171,8 +171,10 @@ class EngineClient {
     return Mark.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
   }
 
-  Future<Map<String, dynamic>> resolveMark(String markId) async {
-    final res = await _http.post(_u('/marks/$markId/resolve'));
+  Future<Map<String, dynamic>> resolveMark(String markId, {bool shazamOnly = false}) async {
+    final res = await _http.post(
+      _u('/marks/$markId/resolve', shazamOnly ? {'shazam_only': 'true'} : null),
+    );
     _ensureOk(res);
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
@@ -238,10 +240,14 @@ class EngineClient {
   }
 
   Future<void> updateTrackState(String trackId, String downloadState) async {
+    await updateTrack(trackId, {'download_state': downloadState});
+  }
+
+  Future<void> updateTrack(String trackId, Map<String, dynamic> fields) async {
     final res = await _http.patch(
       _u('/tracks/$trackId'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'download_state': downloadState}),
+      body: jsonEncode(fields),
     );
     _ensureOk(res);
   }
@@ -324,6 +330,8 @@ class EngineClient {
   }
 
   String trackAudioUrl(String trackId) => _u('/tracks/$trackId/audio').toString();
+
+  String trackPreviewUrl(String trackId) => _u('/tracks/$trackId/preview').toString();
 
   // --- In-App OAuth & Settings ---
 

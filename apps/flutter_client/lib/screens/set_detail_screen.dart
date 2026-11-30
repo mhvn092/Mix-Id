@@ -284,6 +284,89 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     }
   }
 
+  Future<void> _editMarkTrack(Mark mark, Track? track) async {
+    final c0 = mark.candidates.isNotEmpty ? mark.candidates.first : null;
+    final artistCtrl = TextEditingController(
+      text: track?.canonicalArtist ?? c0?.artist ?? '',
+    );
+    final titleCtrl = TextEditingController(
+      text: track?.canonicalTitle ?? c0?.title ?? '',
+    );
+    final mixCtrl = TextEditingController(
+      text: track?.mixOrVersion ?? c0?.mixName ?? '',
+    );
+    var kind = track?.trackKind ?? c0?.trackKind ?? 'RELEASED';
+    final ts = mark.rawLabel.isNotEmpty ? mark.rawLabel : formatSeconds(mark.startSec);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text('Mark / Edit Track at $ts'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: artistCtrl,
+                  decoration: const InputDecoration(labelText: 'Artist', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(labelText: 'Title', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: mixCtrl,
+                  decoration: const InputDecoration(labelText: 'Mix / Remix (optional)', border: OutlineInputBorder(), isDense: true),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  value: kind,
+                  decoration: const InputDecoration(labelText: 'Track Kind', border: OutlineInputBorder(), isDense: true),
+                  items: const [
+                    DropdownMenuItem(value: 'RELEASED', child: Text('RELEASED')),
+                    DropdownMenuItem(value: 'BOOTLEG_VIP', child: Text('BOOTLEG_VIP')),
+                    DropdownMenuItem(value: 'MASHUP', child: Text('MASHUP')),
+                    DropdownMenuItem(value: 'UNRELEASED_ID', child: Text('UNRELEASED_ID (Watchlist)')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => kind = v);
+                  },
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
+            OutlinedButton(onPressed: () => Navigator.of(ctx).pop('confirm'), child: const Text('Confirm')),
+            if (kind != 'UNRELEASED_ID')
+              FilledButton(onPressed: () => Navigator.of(ctx).pop('queue'), child: const Text('Confirm & Queue')),
+          ],
+        ),
+      ),
+    );
+    final artist = artistCtrl.text.trim();
+    final title = titleCtrl.text.trim();
+    final mix = mixCtrl.text.trim();
+    artistCtrl.dispose();
+    titleCtrl.dispose();
+    mixCtrl.dispose();
+    if (action == null || title.isEmpty) return;
+    await _changeMark(mark, () async {
+      await widget.ctrl.engine.confirmMark(
+        mark.markId,
+        artist: artist.isNotEmpty ? artist : 'Unknown',
+        title: title,
+        mixName: mix,
+        trackKind: kind,
+        queueDownload: action == 'queue',
+      );
+      await widget.ctrl.refreshFromEngine();
+    });
+  }
+
   Future<void> _pickCueForMark(Mark m) async {
     if (_cues.isEmpty) return;
     final ts = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
@@ -458,6 +541,32 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                 OutlinedButton(
                   onPressed: busy ? null : () => _queueMark(mark, track, queueable),
                   child: Text(track == null ? 'Confirm & queue' : 'Queue'),
+                ),
+              if (ctrl.engineOnline && mark.status != 'CONFIRMED')
+                IconButton(
+                  tooltip: 'Bypass cues -> Shazam audio',
+                  icon: const Icon(Icons.graphic_eq),
+                  onPressed: busy
+                      ? null
+                      : () => _changeMark(mark, () async {
+                            final result = await ctrl.engine.resolveMark(mark.markId, shazamOnly: true);
+                            await ctrl.refreshFromEngine();
+                            final error = (result['error'] ?? '').toString();
+                            if (error.isNotEmpty && mounted) {
+                              setState(() => _error = error);
+                            } else if (mounted) {
+                              final cands = (result['candidates'] as List?)?.length ?? 0;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Shazam found $cands match(es) — check A/B Review or row!')),
+                              );
+                            }
+                          }),
+                ),
+              if (ctrl.engineOnline)
+                IconButton(
+                  tooltip: 'Mark / Edit track',
+                  icon: const Icon(Icons.edit),
+                  onPressed: busy ? null : () => _editMarkTrack(mark, track),
                 ),
               if (_cues.isNotEmpty && ctrl.engineOnline)
                 IconButton(

@@ -446,3 +446,30 @@ def test_sync_downloaded_tracks_uses_sockseek_index_and_serves_audio(tmp_path: P
         audio_res = client.get(f"/tracks/{matched_t['track_id']}/audio")
         assert audio_res.status_code == 200
         assert audio_res.content == b"fake flac bytes"
+
+        preview_res = client.get(f"/tracks/{matched_t['track_id']}/preview")
+        assert preview_res.status_code == 200
+        assert preview_res.content == b"fake flac bytes"
+
+        m3 = client.post(f"/sets/{s['set_id']}/marks", json={"start_sec": 180, "rating": 2}).json()
+        client.post(
+            f"/marks/{m3['mark_id']}/confirm",
+            json={"artist": "Sub Focus", "title": "ID (How Far)", "track_kind": "UNRELEASED_ID"},
+        )
+        tracks2 = client.get("/tracks").json()
+        unrel = next(t for t in tracks2 if t["canonical_title"] == "ID (How Far)")
+        assert unrel["download_state"] == "WATCHLIST_ID"
+
+        reclassified = client.patch(
+            f"/tracks/{unrel['track_id']}",
+            json={
+                "canonical_artist": "Sub Focus",
+                "canonical_title": "How Far",
+                "track_kind": "RELEASED",
+                "download_state": "QUEUED",
+            },
+        )
+        assert reclassified.status_code == 200
+        assert reclassified.json()["track_kind"] == "RELEASED"
+        assert reclassified.json()["download_state"] == "QUEUED"
+        assert reclassified.json()["soulseek_query"] == "Sub Focus - How Far"

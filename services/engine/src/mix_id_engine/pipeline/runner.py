@@ -34,14 +34,20 @@ async def resolve_mark_stages_0_to_3(
     *,
     allow_remote_tracklist: bool = True,
     allow_shazam: bool = True,
+    skip_tracklist: bool = False,
 ) -> list[Candidate]:
     """Run Stages 0-3 (Local Probe -> YouTube API/yt-dlp -> Set DBs -> FFmpeg+Shazam/AcoustID)."""
     found: list[Candidate] = []
 
     # Stage 0 / cached cues
-    cues = db.get_set_tracklist(mix.set_id)
+    cues = [] if skip_tracklist else db.get_set_tracklist(mix.set_id)
 
-    if allow_remote_tracklist and not cues and mix.tracklist_status != TracklistStatus.NOT_FOUND:
+    if (
+        not skip_tracklist
+        and allow_remote_tracklist
+        and not cues
+        and mix.tracklist_status != TracklistStatus.NOT_FOUND
+    ):
         yt_net_err = False
         # Stage 1: Origin YouTube API / yt-dlp
         if mix.youtube_id or mix.source_url:
@@ -156,6 +162,8 @@ async def resolve_mark_stages_0_to_3(
 
     if found:
         new_status = MarkStatus.NEEDS_REVIEW
+    elif skip_tracklist and mark.status in {MarkStatus.UNRELEASED_ID, MarkStatus.CONFIRMED, MarkStatus.NEEDS_REVIEW}:
+        return []
     elif not allow_shazam:
         if not removed or mark.status != MarkStatus.NEEDS_REVIEW or db.list_candidates(mark.mark_id):
             return []

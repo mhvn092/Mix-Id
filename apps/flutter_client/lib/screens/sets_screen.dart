@@ -256,12 +256,17 @@ class _SetsScreenState extends State<SetsScreen> {
       'unlistened': rows.where((r) => r.subtabCategory == 'unlistened').length,
       'in_progress': rows.where((r) => r.subtabCategory == 'in_progress').length,
       'listened': rows.where((r) => r.subtabCategory == 'listened').length,
+      'ready': rows.where((r) => r.readyToArchive).length,
       'archive': rows.where((r) => r.subtabCategory == 'archive').length,
       'all': rows.length,
     };
 
     final filtered = rows.where((r) {
-      if (_subtab != 'all' && r.subtabCategory != _subtab) return false;
+      if (_subtab == 'ready') {
+        if (!r.readyToArchive) return false;
+      } else if (_subtab != 'all' && r.subtabCategory != _subtab) {
+        return false;
+      }
       final q = _search.toLowerCase();
       if (q.isEmpty) return true;
       return r.set.title.toLowerCase().contains(q) ||
@@ -311,6 +316,7 @@ class _SetsScreenState extends State<SetsScreen> {
                   ('unlistened', 'Unlistened'),
                   ('in_progress', 'In Progress'),
                   ('listened', 'Listened / Active'),
+                  ('ready', 'IDed & Downloaded'),
                   ('archive', 'Archive'),
                 ]) ...[
                   ChoiceChip(
@@ -400,7 +406,9 @@ class _SetsScreenState extends State<SetsScreen> {
                                 backgroundColor: Color(0xFF19354F),
                                 side: BorderSide.none,
                               ),
-                            if (r.readyToArchive && s.verdict != 'ARCHIVED' && widget.ctrl.engineOnline)
+                            if ((r.readyToArchive || allIded) &&
+                                s.verdict != 'ARCHIVED' &&
+                                widget.ctrl.engineOnline)
                               FilledButton.tonal(
                                 onPressed: () async {
                                   try {
@@ -415,7 +423,7 @@ class _SetsScreenState extends State<SetsScreen> {
                                     widget.ctrl.reportError('Close set failed: $e');
                                   }
                                 },
-                                child: const Text('Close Set'),
+                                child: Text(r.readyToArchive ? 'Close Set' : 'Archive'),
                               ),
                             Chip(label: Text(s.verdict)),
                           ],
