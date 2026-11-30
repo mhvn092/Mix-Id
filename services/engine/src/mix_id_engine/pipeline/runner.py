@@ -212,7 +212,7 @@ async def apply_cues_to_pending_marks(cfg: AppConfig, db: MixDatabase, mix: MixS
         return 0
     matched = 0
     for m in db.list_marks(set_id=mix.set_id):
-        if m.status.value not in ("PENDING", "UNIDENTIFIED"):
+        if m.status.value not in ("PENDING", "UNIDENTIFIED", "NEEDS_REVIEW", "AI_QUEUED"):
             continue
         cands = await resolve_mark_stages_0_to_3(
             cfg, db, mix, m, allow_remote_tracklist=False, allow_shazam=False
