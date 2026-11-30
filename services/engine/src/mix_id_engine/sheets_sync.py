@@ -16,9 +16,11 @@ from mix_id_engine.db import MixDatabase
 from mix_id_engine.models import (
     Candidate,
     Mark,
+    MarkStatus,
     MixSet,
     SetTracklistCue,
     Track,
+    utc_now_iso,
 )
 
 logger = logging.getLogger(__name__)
@@ -324,3 +326,53 @@ class GoogleSheetsSync:
         if not drive_file_id:
             return
         self.drive.files().delete(fileId=drive_file_id).execute()
+
+
+def sync_with_snippet_upload(
+    cfg: AppConfig, db: MixDatabase, creds: Credentials
+) -> dict[str, int]:
+    """Two-way Sheets sync plus Drive snippet upload/prune for cellular A/B playback.
+
+    Shared by the CLI (`mix-id sync`) and the HTTP `/sync` endpoint so they behave identically.
+    """
+    syncer = GoogleSheetsSync(cfg, creds)
+    uploaded = 0
+    pruned = 0
+
+    if cfg.google.upload_drive_snippets:
+        for status in (MarkStatus.NEEDS_REVIEW, MarkStatus.AI_QUEUED):
+            for mark in db.list_marks(status=status):
+                opus_path = cfg.snippets_dir / f"{mark.mark_id}.opus"
+                if mark.snippet_drive_id or not opus_path.exists():
+                    continue
+                try:
+                    file_id = syncer.upload_opus_snippet(opus_path, mark.mark_id)
+                    db.upsert_mark(
+                        mark.model_copy(
+                            update={"snippet_drive_id": file_id, "updated_at": utc_now_iso()}
+                        )
+                    )
+                    uploaded += 1
+                except Exception as exc:  # noqa: BLE001 - one failed upload must not abort sync
+                    logger.warning("Drive snippet upload failed for %s: %s", mark.mark_id, exc)
+
+        # Confirmed marks no longer need cloud audio; prune to keep Drive usage negligible.
+        for status in (MarkStatus.CONFIRMED, MarkStatus.MASHUP_CONFIRMED):
+            for mark in db.list_marks(status=status):
+                if not mark.snippet_drive_id:
+                    continue
+                try:
+                    syncer.delete_opus_snippet(mark.snippet_drive_id)
+                    db.upsert_mark(
+                        mark.model_copy(
+                            update={"snippet_drive_id": "", "updated_at": utc_now_iso()}
+                        )
+                    )
+                    pruned += 1
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Drive snippet prune failed for %s: %s", mark.mark_id, exc)
+
+    result = syncer.sync_all(db)
+    result["uploaded_snippets"] = uploaded
+    result["pruned_snippets"] = pruned
+    return result

@@ -24,7 +24,10 @@ from mix_id_engine.pipeline.ai_worker_stage import run_windows_ai_investigation
 from mix_id_engine.pipeline.runner import recheck_id_watchlist, resolve_mark_stages_0_to_3
 from mix_id_engine.pipeline.slicer import slice_snippet
 from mix_id_engine.scanner import scan_watch_roots
-from mix_id_engine.sheets_sync import GoogleSheetsSync, load_or_login_google_credentials
+from mix_id_engine.sheets_sync import (
+    load_or_login_google_credentials,
+    sync_with_snippet_upload,
+)
 from mix_id_engine.soulseek import export_soulseek_csv, run_sldl_batch
 from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
 
@@ -253,7 +256,7 @@ def sync() -> None:
         raise typer.Exit(code=1)
     db = MixDatabase(cfg.db_path)
     try:
-        res = GoogleSheetsSync(cfg, creds).sync_all(db)
+        res = sync_with_snippet_upload(cfg, db, creds)
         console.print("[green]Sheets sync complete:[/green]", res)
     finally:
         db.close()

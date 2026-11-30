@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -15,10 +16,17 @@ KEYRING_SERVICE = "mix-id-engine"
 
 
 def default_project_root() -> Path:
-    """Resolve the repository root (/mnt/ssd/Mixes/mix-id by default)."""
+    """Resolve the writable Mix-ID root (env override, frozen bundle, or repo checkout)."""
     env_root = os.environ.get("MIX_ID_ROOT")
     if env_root:
         return Path(env_root).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        # PyInstaller sidecar: prefer a config.toml next to the executable, or CWD.
+        exe_dir = Path(sys.executable).resolve().parent
+        for candidate in (exe_dir, exe_dir.parent, Path.cwd()):
+            if (candidate / "config.toml").exists():
+                return candidate
+        return exe_dir
     # services/engine/src/mix_id_engine/config.py -> repo root is 4 levels up
     candidate = Path(__file__).resolve().parents[4]
     if (candidate / "PLAN.md").exists() or (candidate / "config.example.toml").exists():
@@ -64,6 +72,15 @@ class ServerConfig(BaseModel):
     enable_mdns: bool = True
 
 
+class SchedulerConfig(BaseModel):
+    """Background maintenance so the ID watchlist and AI queue advance without a manual click."""
+
+    enabled: bool = True
+    startup_delay_sec: int = 60
+    watchlist_interval_sec: int = 6 * 60 * 60
+    check_ai_queue: bool = True
+
+
 class ApisConfig(BaseModel):
     acoustid_api_key: str = ""
     setlist_fm_api_key: str = ""
@@ -85,6 +102,7 @@ class AppConfig(BaseModel):
     soulseek: SoulseekConfig = Field(default_factory=SoulseekConfig)
     ai_worker: AIWorkerConfig = Field(default_factory=AIWorkerConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
     apis: ApisConfig = Field(default_factory=ApisConfig)
 
     @property
@@ -167,6 +185,14 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     cfg.soulseek.password = get_secret("soulseek_password", cfg.soulseek.password)
     cfg.apis.acoustid_api_key = get_secret("acoustid_api_key", cfg.apis.acoustid_api_key)
     cfg.apis.setlist_fm_api_key = get_secret("setlist_fm_api_key", cfg.apis.setlist_fm_api_key)
+
+    # The desktop launcher sets these so the sidecar always matches the URL the UI uses.
+    env_port = os.environ.get("MIX_ID_PORT")
+    if env_port:
+        try:
+            cfg.server.port = int(env_port)
+        except ValueError:
+            pass
     return cfg
 
 
@@ -221,6 +247,12 @@ def save_config(cfg: AppConfig, config_path: Path | None = None) -> Path:
         f"host = {_toml_str(cfg.server.host)}",
         f"port = {cfg.server.port}",
         f"enable_mdns = {_toml_bool(cfg.server.enable_mdns)}",
+        "",
+        "[scheduler]",
+        f"enabled = {_toml_bool(cfg.scheduler.enabled)}",
+        f"startup_delay_sec = {cfg.scheduler.startup_delay_sec}",
+        f"watchlist_interval_sec = {cfg.scheduler.watchlist_interval_sec}",
+        f"check_ai_queue = {_toml_bool(cfg.scheduler.check_ai_queue)}",
         "",
     ]
     cfg_file.write_text("\n".join(lines), encoding="utf-8")

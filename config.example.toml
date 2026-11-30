@@ -35,3 +35,10 @@ poll_interval_sec = 60
 host = "0.0.0.0"
 port = 8765
 enable_mdns = true
+
+[scheduler]
+# Runs in the background while the engine is up (ID watchlist recheck + AI queue when enabled).
+enabled = true
+startup_delay_sec = 60
+watchlist_interval_sec = 21600
+check_ai_queue = true

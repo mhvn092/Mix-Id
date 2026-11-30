@@ -6,17 +6,25 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/local_store.dart';
 import '../models/mix_models.dart';
 import '../services/engine_client.dart';
+import '../services/engine_sidecar.dart';
 import '../services/mobile_sheets_auth_service.dart';
+import '../services/platform_services.dart';
 
 class AppController extends ChangeNotifier {
   final LocalStore store;
   final EngineClient engine;
   final MobileSheetsAuthService mobileAuth;
+  final EngineSidecar sidecar;
+  final ShareService share;
+  final EngineDiscoveryService discovery;
+  final AndroidMediaService androidMedia;
 
   bool engineOnline = false;
+  bool engineManaged = false;
   bool busy = false;
   String statusMessage = '';
   String errorBanner = '';
+  String engineRoot = '';
 
   List<MixSet> sets = [];
   List<EnrichedSetRow> enrichedSets = [];
@@ -30,9 +38,17 @@ class AppController extends ChangeNotifier {
     LocalStore? store,
     EngineClient? engine,
     MobileSheetsAuthService? mobileAuth,
+    EngineSidecar? sidecar,
+    ShareService? share,
+    EngineDiscoveryService? discovery,
+    AndroidMediaService? androidMedia,
   })  : store = store ?? LocalStore(),
         engine = engine ?? EngineClient(),
-        mobileAuth = mobileAuth ?? MobileSheetsAuthService();
+        mobileAuth = mobileAuth ?? MobileSheetsAuthService(),
+        sidecar = sidecar ?? EngineSidecar(),
+        share = share ?? ShareService(),
+        discovery = discovery ?? EngineDiscoveryService(),
+        androidMedia = androidMedia ?? AndroidMediaService();
 
   bool get isAndroid => !kIsWeb && Platform.isAndroid;
 
@@ -42,6 +58,7 @@ class AppController extends ChangeNotifier {
     if (savedUrl != null && savedUrl.isNotEmpty) {
       engine.baseUrl = savedUrl;
     }
+    engineRoot = prefs.getString('engine_root') ?? '';
     mobileSpreadsheetId = prefs.getString('mobile_spreadsheet_id') ?? '';
 
     sets = await store.listSets();
@@ -52,8 +69,34 @@ class AppController extends ChangeNotifier {
 
     if (isAndroid) {
       await mobileAuth.trySilentSignIn();
+    } else {
+      await _startBundledEngine();
     }
     await refreshFromEngine();
+  }
+
+  Future<void> _startBundledEngine() async {
+    final result = await sidecar.ensureRunning(
+      baseUrl: engine.baseUrl,
+      preferredRoot: engineRoot.isEmpty ? null : engineRoot,
+    );
+    engineManaged = result.started;
+    engineRoot = result.root ?? engineRoot;
+    if (result.error != null && result.error!.isNotEmpty) {
+      errorBanner = result.error!;
+      statusMessage = result.error!;
+    }
+  }
+
+  Future<void> retryEngine() async {
+    if (!isAndroid && !engineOnline) {
+      await _startBundledEngine();
+    }
+    await refreshFromEngine();
+  }
+
+  Future<void> shutdown() async {
+    await sidecar.stop();
   }
 
   void clearError() {
@@ -87,7 +130,27 @@ class AppController extends ChangeNotifier {
     engine.baseUrl = url.trim();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('engine_url', engine.baseUrl);
+    if (!isAndroid && sidecar.spawned) {
+      await sidecar.stop();
+      await _startBundledEngine();
+    }
     await refreshFromEngine();
+  }
+
+  Future<void> setEngineRoot(String path) async {
+    final trimmed = path.trim();
+    final prefs = await SharedPreferences.getInstance();
+    if (trimmed.isEmpty) {
+      await prefs.remove('engine_root');
+    } else {
+      await prefs.setString('engine_root', trimmed);
+    }
+    engineRoot = trimmed;
+    if (!isAndroid && sidecar.spawned) {
+      await sidecar.stop();
+      await _startBundledEngine();
+    }
+    notifyListeners();
   }
 
   Future<void> setMobileSpreadsheetId(String id) async {

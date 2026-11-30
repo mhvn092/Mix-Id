@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import socket
-from contextlib import asynccontextmanager
+import time
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -50,9 +52,12 @@ from mix_id_engine.sheets_sync import (
     OAuthFlowManager,
     get_authenticated_email,
     load_or_login_google_credentials,
+    sync_with_snippet_upload,
 )
 from mix_id_engine.soulseek import export_m3u8_playlist, export_soulseek_csv, run_sldl_batch
 from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
+
+logger = logging.getLogger(__name__)
 
 
 class CreateSetRequest(BaseModel):
@@ -180,8 +185,35 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     oauth_mgr = OAuthFlowManager()
     zc_holder: dict[str, object] = {}
 
+    async def _scheduler_loop() -> None:
+        """Advance background queues without requiring a manual button press."""
+        await asyncio.sleep(max(5, app_cfg.scheduler.startup_delay_sec))
+        watch_db = MixDatabase(app_cfg.db_path)
+        last_watchlist = 0.0
+        try:
+            while True:
+                if app_cfg.scheduler.check_ai_queue and app_cfg.ai_worker.enabled:
+                    try:
+                        await _run_ai_queue(5)
+                    except Exception:  # noqa: BLE001 - keep the scheduler alive
+                        logger.exception("Background AI worker pass failed")
+                now = time.monotonic()
+                if now - last_watchlist >= app_cfg.scheduler.watchlist_interval_sec:
+                    try:
+                        result = await recheck_id_watchlist(app_cfg, watch_db, limit=50)
+                        logger.info("ID watchlist check: %s", result)
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Background ID watchlist check failed")
+                    last_watchlist = now
+                await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            raise
+        finally:
+            watch_db.close()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        scheduler_task: asyncio.Task[None] | None = None
         if app_cfg.server.enable_mdns:
             try:
                 ip = _get_lan_ip()
@@ -198,7 +230,13 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 zc_holder["info"] = info
             except Exception:
                 pass
+        if app_cfg.scheduler.enabled:
+            scheduler_task = asyncio.create_task(_scheduler_loop())
         yield
+        if scheduler_task is not None:
+            scheduler_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
         zc = zc_holder.get("zc")
         info = zc_holder.get("info")
         if isinstance(zc, Zeroconf) and isinstance(info, ServiceInfo):
@@ -753,19 +791,7 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 status_code=400,
                 detail="Windows AI Worker is disabled. Enable it in Settings (Ollama + SearXNG).",
             )
-        queued = db.list_marks(status=MarkStatus.AI_QUEUED)[:limit]
-        resolved = 0
-        for mark in queued:
-            mix = db.get_set(mark.set_id)
-            if not mix:
-                continue
-            status, cands = await run_windows_ai_investigation(app_cfg, mix, mark)
-            for c in cands:
-                db.add_candidate(c)
-            db.upsert_mark(mark.model_copy(update={"status": status, "updated_at": utc_now_iso()}))
-            if status == MarkStatus.NEEDS_REVIEW:
-                resolved += 1
-        return {"processed": len(queued), "resolved_to_review": resolved}
+        return await _run_ai_queue(limit)
 
     @app.post("/soulseek/export")
     def export_soulseek() -> dict[str, object]:
@@ -810,23 +836,21 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         creds = load_or_login_google_credentials(app_cfg, interactive=False)
         if not creds:
             raise HTTPException(status_code=401, detail="Not signed into Google OAuth")
-        syncer = GoogleSheetsSync(app_cfg, creds)
-        uploaded_snippets = 0
-        if app_cfg.google.upload_drive_snippets:
-            for st in (MarkStatus.NEEDS_REVIEW, MarkStatus.AI_QUEUED):
-                for m in db.list_marks(status=st):
-                    opus_path = app_cfg.snippets_dir / f"{m.mark_id}.opus"
-                    if not m.snippet_drive_id and opus_path.exists():
-                        try:
-                            fid = syncer.upload_opus_snippet(opus_path, m.mark_id)
-                            db.upsert_mark(
-                                m.model_copy(update={"snippet_drive_id": fid, "updated_at": utc_now_iso()})
-                            )
-                            uploaded_snippets += 1
-                        except Exception:
-                            pass
-        res = syncer.sync_all(db)
-        res["uploaded_snippets"] = uploaded_snippets
-        return res
+        return sync_with_snippet_upload(app_cfg, db, creds)
+
+    async def _run_ai_queue(limit: int) -> dict[str, object]:
+        queued = db.list_marks(status=MarkStatus.AI_QUEUED)[:limit]
+        resolved = 0
+        for mark in queued:
+            mix = db.get_set(mark.set_id)
+            if not mix:
+                continue
+            status, cands = await run_windows_ai_investigation(app_cfg, mix, mark)
+            for c in cands:
+                db.add_candidate(c)
+            db.upsert_mark(mark.model_copy(update={"status": status, "updated_at": utc_now_iso()}))
+            if status == MarkStatus.NEEDS_REVIEW:
+                resolved += 1
+        return {"processed": len(queued), "resolved_to_review": resolved}
 
     return app

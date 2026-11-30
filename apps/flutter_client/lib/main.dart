@@ -1,3 +1,5 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:flutter/material.dart';
 
 import 'screens/home_shell.dart';
@@ -10,9 +12,33 @@ Future<void> main() async {
   runApp(MixIdApp(controller: ctrl));
 }
 
-class MixIdApp extends StatelessWidget {
+class MixIdApp extends StatefulWidget {
   final AppController controller;
   const MixIdApp({super.key, required this.controller});
+
+  @override
+  State<MixIdApp> createState() => _MixIdAppState();
+}
+
+class _MixIdAppState extends State<MixIdApp> {
+  AppLifecycleListener? _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(
+      onExitRequested: () async {
+        await widget.controller.shutdown();
+        return AppExitResponse.exit;
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +52,7 @@ class MixIdApp extends StatelessWidget {
         ),
         useMaterial3: true,
       ),
-      home: HomeShell(ctrl: controller),
+      home: HomeShell(ctrl: widget.controller),
     );
   }
 }

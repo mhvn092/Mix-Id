@@ -17,6 +17,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final _engineUrlCtrl = TextEditingController();
+  final _engineRootCtrl = TextEditingController();
   final _sheetIdCtrl = TextEditingController();
   final _downloadDirCtrl = TextEditingController();
   final _slskUserCtrl = TextEditingController();
@@ -47,6 +48,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void _loadFields() {
     final s = widget.ctrl.settings;
     _engineUrlCtrl.text = widget.ctrl.engine.baseUrl;
+    _engineRootCtrl.text = widget.ctrl.engineRoot;
     _sheetIdCtrl.text = widget.ctrl.mobileSpreadsheetId.isNotEmpty
         ? widget.ctrl.mobileSpreadsheetId
         : s.spreadsheetId;
@@ -63,8 +65,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _signInWithGoogle() async {
     if (widget.ctrl.isAndroid && !widget.ctrl.engineOnline) {
-      await widget.ctrl.mobileAuth.signIn();
-      setState(() {});
+      try {
+        final acc = await widget.ctrl.mobileAuth.signIn();
+        if (acc == null && mounted) {
+          widget.ctrl.reportError('Google Sign-In was cancelled.');
+        }
+        if (mounted) setState(() {});
+      } catch (e) {
+        final msg = e.toString();
+        if (msg.contains('10:') || msg.contains('sign_in_failed')) {
+          widget.ctrl.reportError(
+            'Android Google Sign-In blocked (ApiException 10). Add an Android OAuth Client ID in Google Cloud Console for com.example.mix_id_client with SHA-1 21:FB:DC:2C:F2:D2:95:7B:59:DA:13:2D:9D:8F:C4:28:0C:33:32:87 (keep app in Testing mode with your email in Test Users), OR sync via your Desktop Engine over Wi-Fi.',
+          );
+        } else {
+          widget.ctrl.reportError('Android Google Sign-In failed: $e');
+        }
+      }
       return;
     }
     try {
@@ -79,9 +95,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       });
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
-      }
+      widget.ctrl.reportError('Google Sign-In failed: $e');
     }
   }
 
@@ -99,6 +113,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _saveEngineSettings() async {
     await widget.ctrl.setEngineUrl(_engineUrlCtrl.text);
+    await widget.ctrl.setEngineRoot(_engineRootCtrl.text);
     await widget.ctrl.setMobileSpreadsheetId(_sheetIdCtrl.text);
     if (widget.ctrl.engineOnline) {
       await widget.ctrl.engine.updateSettings({
@@ -209,6 +224,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   controller: _engineUrlCtrl,
                   decoration: const InputDecoration(labelText: 'Companion Engine URL', border: OutlineInputBorder(), isDense: true),
                 ),
+                if (!widget.ctrl.isAndroid) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _engineRootCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Bundled Engine Data Folder (blank = auto)',
+                      helperText: 'Holds config.toml, the SQLite database, snippets and engine.log.',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final dir = await FilePicker.platform.getDirectoryPath();
+                          if (dir != null) setState(() => _engineRootCtrl.text = dir);
+                        },
+                        icon: const Icon(Icons.folder_open),
+                        label: const Text('Choose Engine Folder'),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          await widget.ctrl.retryEngine();
+                          if (mounted) setState(_loadFields);
+                        },
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(widget.ctrl.engineOnline ? 'Restart Check' : 'Start Bundled Engine'),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,

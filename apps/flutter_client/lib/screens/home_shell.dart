@@ -43,8 +43,12 @@ class _HomeShellState extends State<HomeShell> {
                     widget.ctrl.engineOnline ? Icons.cloud_done : Icons.offline_bolt,
                     size: 16,
                   ),
-                  label: Text(widget.ctrl.engineOnline ? 'Engine Online' : 'Offline • Retry'),
-                  onPressed: widget.ctrl.refreshFromEngine,
+                  label: Text(
+                    widget.ctrl.engineOnline
+                        ? (widget.ctrl.engineManaged ? 'Bundled Engine' : 'Engine Online')
+                        : 'Offline • Retry',
+                  ),
+                  onPressed: widget.ctrl.retryEngine,
                 ),
               ),
               IconButton(
