@@ -12,6 +12,9 @@ import 'package:path_provider/path_provider.dart';
 class EngineSidecar {
   Process? _process;
   IOSink? _logSink;
+  StreamSubscription<List<int>>? _stdoutSub;
+  StreamSubscription<List<int>>? _stderrSub;
+  bool _logClosed = false;
   bool _spawned = false;
   String? root;
   String? lastError;
@@ -44,6 +47,7 @@ class EngineSidecar {
     final port = uri?.hasPort == true ? uri!.port : 8765;
     final logDir = Directory(p.join(resolvedRoot, 'logs'))..createSync(recursive: true);
     final logFile = File(p.join(logDir.path, 'engine.log'));
+    _logClosed = false;
     _logSink = logFile.openWrite(mode: FileMode.append);
     _logSink!.writeln('\n=== ${DateTime.now().toIso8601String()} starting ${executable.path} ===');
 
@@ -61,11 +65,13 @@ class EngineSidecar {
         runInShell: false,
       );
       _spawned = true;
-      _process!.stdout.listen(_logSink!.add);
-      _process!.stderr.listen(_logSink!.add);
+      _stdoutSub = _process!.stdout.listen(_appendLog);
+      _stderrSub = _process!.stderr.listen(_appendLog);
       unawaited(_process!.exitCode.then((code) {
         _spawned = false;
-        _logSink?.writeln('=== engine exited with code $code ===');
+        if (!_logClosed) {
+          _logSink?.writeln('=== engine exited with code $code ===');
+        }
       }));
     } catch (e) {
       lastError = 'Could not launch the bundled engine: $e';
@@ -88,15 +94,35 @@ class EngineSidecar {
     return SidecarResult(started: false, root: resolvedRoot, error: lastError);
   }
 
+  void _appendLog(List<int> data) {
+    if (_logClosed || _logSink == null) return;
+    try {
+      _logSink!.add(data);
+    } catch (_) {
+      // Sink may already be closing/closed during shutdown.
+    }
+  }
+
   Future<void> stop() async {
     final proc = _process;
     _process = null;
     _spawned = false;
-    await _logSink?.flush();
-    await _logSink?.close();
+    _logClosed = true;
+    await _stdoutSub?.cancel();
+    await _stderrSub?.cancel();
+    _stdoutSub = null;
+    _stderrSub = null;
+    if (proc != null) {
+      proc.kill(ProcessSignal.sigterm);
+    }
+    try {
+      await _logSink?.flush();
+      await _logSink?.close();
+    } catch (_) {
+      // Ignore if already closed.
+    }
     _logSink = null;
     if (proc == null) return;
-    proc.kill(ProcessSignal.sigterm);
     try {
       await proc.exitCode.timeout(const Duration(seconds: 4));
     } on TimeoutException {

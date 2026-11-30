@@ -112,29 +112,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveEngineSettings() async {
-    await widget.ctrl.setEngineUrl(_engineUrlCtrl.text);
-    await widget.ctrl.setEngineRoot(_engineRootCtrl.text);
-    await widget.ctrl.setMobileSpreadsheetId(_sheetIdCtrl.text);
-    if (widget.ctrl.engineOnline) {
-      await widget.ctrl.engine.updateSettings({
-        'watch_roots': _watchRoots,
-        'download_dir': _downloadDirCtrl.text.trim(),
-        'spreadsheet_id': _sheetIdCtrl.text.trim(),
-        'soulseek_quality_profile': _qualityProfile,
-        'soulseek_username': _slskUserCtrl.text.trim(),
-        if (_slskPassCtrl.text.isNotEmpty) 'soulseek_password': _slskPassCtrl.text,
-        if (_ytApiKeyCtrl.text.isNotEmpty) 'youtube_api_key': _ytApiKeyCtrl.text.trim(),
-        'youtube_cookies_from_browser': _ytBrowser,
-        'ai_worker_enabled': _aiEnabled,
-        'ai_worker_ollama_url': _ollamaUrlCtrl.text.trim(),
-        'ai_worker_ollama_model': _ollamaModelCtrl.text.trim(),
-        'ai_worker_searxng_url': _searxngUrlCtrl.text.trim(),
-      });
-      _slskPassCtrl.clear();
-      await widget.ctrl.refreshFromEngine();
-    }
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Settings saved!')));
+    try {
+      await widget.ctrl.setEngineUrl(_engineUrlCtrl.text);
+      await widget.ctrl.setEngineRoot(_engineRootCtrl.text);
+      await widget.ctrl.setMobileSpreadsheetId(_sheetIdCtrl.text);
+      if (widget.ctrl.engineOnline) {
+        await widget.ctrl.engine.updateSettings({
+          'watch_roots': _watchRoots,
+          'download_dir': _downloadDirCtrl.text.trim(),
+          'spreadsheet_id': _sheetIdCtrl.text.trim(),
+          'soulseek_quality_profile': _qualityProfile,
+          'soulseek_username': _slskUserCtrl.text.trim(),
+          if (_slskPassCtrl.text.isNotEmpty) 'soulseek_password': _slskPassCtrl.text,
+          if (_ytApiKeyCtrl.text.isNotEmpty) 'youtube_api_key': _ytApiKeyCtrl.text.trim(),
+          'youtube_cookies_from_browser': _ytBrowser,
+          'ai_worker_enabled': _aiEnabled,
+          'ai_worker_ollama_url': _ollamaUrlCtrl.text.trim(),
+          'ai_worker_ollama_model': _ollamaModelCtrl.text.trim(),
+          'ai_worker_searxng_url': _searxngUrlCtrl.text.trim(),
+        });
+        _slskPassCtrl.clear();
+        await widget.ctrl.refreshFromEngine();
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Settings saved!')));
+      }
+    } catch (e) {
+      widget.ctrl.reportError('Save settings failed: $e');
     }
   }
 
