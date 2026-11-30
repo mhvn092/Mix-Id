@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 from mix_id_engine.config import AppConfig
@@ -136,6 +137,185 @@ def _redact_cmd(cmd: list[str]) -> str:
     return " ".join(redacted)
 
 
+def _match_downloaded_tracks(
+    cfg: AppConfig, db: MixDatabase, dl_dir: Path, tracks: list[Track]
+) -> int:
+    """Match downloaded audio files in dl_dir back to queued tracks and update DB + m3u8."""
+    downloaded_count = 0
+    audio_files = [p for p in dl_dir.rglob("*") if p.is_file()]
+    for t in tracks:
+        needle = f"{t.canonical_artist} {t.canonical_title}".lower()
+        tokens = [tok for tok in needle.split() if len(tok) > 2]
+        match = next(
+            (
+                p
+                for p in audio_files
+                if all(tok in p.stem.lower() for tok in tokens[:3])
+                and not any(bad in p.stem.lower() for bad in BANNED_SET_KEYWORDS)
+            ),
+            None,
+        )
+        if match:
+            if cfg.soulseek.transcode_flac_to_mp3_320 and match.suffix.lower() in {
+                ".flac",
+                ".wav",
+            }:
+                mp3_out = match.with_suffix(".mp3")
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(match),
+                        "-b:a",
+                        "320k",
+                        str(mp3_out),
+                    ],
+                    capture_output=True,
+                    check=False,
+                )
+                if mp3_out.exists():
+                    match = mp3_out
+            db.update_track_download_state(
+                t.track_id,
+                DownloadState.DOWNLOADED,
+                str(match.relative_to(dl_dir)),
+            )
+            downloaded_count += 1
+    all_downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
+    export_m3u8_playlist(all_downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
+    return downloaded_count
+
+
+_SLDL_LOCK = threading.Lock()
+_SLDL_STATE: dict[str, object] = {
+    "running": False,
+    "queued": 0,
+    "downloaded": 0,
+    "error": "",
+    "returncode": None,
+    "logs": [],
+}
+
+
+def get_sldl_status() -> dict[str, object]:
+    with _SLDL_LOCK:
+        lines = list(_SLDL_STATE["logs"])  # type: ignore[arg-type]
+        return {
+            "running": _SLDL_STATE["running"],
+            "queued": _SLDL_STATE["queued"],
+            "downloaded": _SLDL_STATE["downloaded"],
+            "error": _SLDL_STATE["error"],
+            "returncode": _SLDL_STATE["returncode"],
+            "logs": "\n".join(lines),
+        }
+
+
+def _append_sldl_log(line: str) -> None:
+    with _SLDL_LOCK:
+        logs: list[str] = _SLDL_STATE["logs"]  # type: ignore[assignment]
+        logs.append(line.rstrip("\r\n"))
+        if len(logs) > 400:
+            del logs[: len(logs) - 400]
+
+
+def start_sldl_background(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
+    """Start sldl in a background thread so UI can poll live stdout/stderr logs."""
+    with _SLDL_LOCK:
+        if _SLDL_STATE["running"]:
+            return get_sldl_status()
+
+    dl_dir = Path(cfg.download_dir).expanduser()
+    dl_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = cfg.resolved_data_dir / "sldl_queue.csv"
+    tracks = export_soulseek_csv(db, csv_path)
+    if not tracks:
+        with _SLDL_LOCK:
+            _SLDL_STATE.update(
+                {
+                    "running": False,
+                    "queued": 0,
+                    "downloaded": 0,
+                    "error": "",
+                    "returncode": 0,
+                    "logs": ["No QUEUED tracks found to download."],
+                }
+            )
+        return get_sldl_status()
+
+    bin_resolved = resolve_soulseek_binary(cfg)
+    if not bin_resolved:
+        msg = (
+            f"Soulseek CLI '{cfg.soulseek.sldl_binary}' was not found. "
+            f"Place sockseek/sldl in PATH or data/bin/, or use Export CSV ({csv_path})."
+        )
+        with _SLDL_LOCK:
+            _SLDL_STATE.update(
+                {
+                    "running": False,
+                    "queued": len(tracks),
+                    "downloaded": 0,
+                    "error": msg,
+                    "returncode": None,
+                    "logs": [msg],
+                }
+            )
+        return get_sldl_status()
+
+    cmd = build_sldl_args(cfg, csv_path, dl_dir, binary_path=bin_resolved)
+    cmd_line = _redact_cmd(cmd)
+    with _SLDL_LOCK:
+        _SLDL_STATE.update(
+            {
+                "running": True,
+                "queued": len(tracks),
+                "downloaded": 0,
+                "error": "",
+                "returncode": None,
+                "logs": [f"$ {cmd_line}", f"Queued {len(tracks)} track(s) -> {dl_dir}"],
+            }
+        )
+
+    def _worker() -> None:
+        thread_db = MixDatabase(cfg.db_path)
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    if raw_line.strip():
+                        _append_sldl_log(raw_line)
+            rc = proc.wait()
+            downloaded_count = _match_downloaded_tracks(cfg, thread_db, dl_dir, tracks) if rc == 0 else 0
+            err_msg = "" if rc == 0 else f"sldl exited with code {rc}"
+            _append_sldl_log(
+                f"exit code: {rc} | Matched {downloaded_count}/{len(tracks)} queued track(s) in {dl_dir}"
+            )
+            with _SLDL_LOCK:
+                _SLDL_STATE.update(
+                    {
+                        "running": False,
+                        "downloaded": downloaded_count,
+                        "error": err_msg,
+                        "returncode": rc,
+                    }
+                )
+        except Exception as exc:
+            _append_sldl_log(f"Error: {exc}")
+            with _SLDL_LOCK:
+                _SLDL_STATE.update({"running": False, "error": str(exc), "returncode": -1})
+        finally:
+            thread_db.close()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return get_sldl_status()
+
+
 def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     """Export QUEUED tracks, execute sldl if available, and record results."""
     dl_dir = Path(cfg.download_dir).expanduser()
@@ -186,52 +366,10 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     if proc.stderr and proc.stderr.strip():
         log_parts.append(f"[stderr]\n{proc.stderr.strip()}")
     if proc.returncode == 0:
-        # Match downloaded files in dl_dir back to tracks
-        audio_files = [p for p in dl_dir.rglob("*") if p.is_file()]
-        for t in tracks:
-            needle = f"{t.canonical_artist} {t.canonical_title}".lower()
-            tokens = [tok for tok in needle.split() if len(tok) > 2]
-            match = next(
-                (
-                    p
-                    for p in audio_files
-                    if all(tok in p.stem.lower() for tok in tokens[:3])
-                    and not any(bad in p.stem.lower() for bad in BANNED_SET_KEYWORDS)
-                ),
-                None,
-            )
-            if match:
-                if cfg.soulseek.transcode_flac_to_mp3_320 and match.suffix.lower() in {
-                    ".flac",
-                    ".wav",
-                }:
-                    mp3_out = match.with_suffix(".mp3")
-                    subprocess.run(
-                        [
-                            "ffmpeg",
-                            "-y",
-                            "-i",
-                            str(match),
-                            "-b:a",
-                            "320k",
-                            str(mp3_out),
-                        ],
-                        capture_output=True,
-                        check=False,
-                    )
-                    if mp3_out.exists():
-                        match = mp3_out
-                db.update_track_download_state(
-                    t.track_id,
-                    DownloadState.DOWNLOADED,
-                    str(match.relative_to(dl_dir)),
-                )
-                downloaded_count += 1
+        downloaded_count = _match_downloaded_tracks(cfg, db, dl_dir, tracks)
     else:
         err_msg = (proc.stderr or proc.stdout or f"sldl exited with code {proc.returncode}").strip()
 
-    all_downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
-    export_m3u8_playlist(all_downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
     log_parts.append(f"Matched {downloaded_count}/{len(tracks)} queued track(s) in {dl_dir}")
     return {
         "queued": len(tracks),

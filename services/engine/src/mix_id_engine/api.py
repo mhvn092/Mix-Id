@@ -56,7 +56,12 @@ from mix_id_engine.sheets_sync import (
     load_or_login_google_credentials,
     sync_with_snippet_upload,
 )
-from mix_id_engine.soulseek import export_m3u8_playlist, export_soulseek_csv, run_sldl_batch
+from mix_id_engine.soulseek import (
+    export_m3u8_playlist,
+    export_soulseek_csv,
+    get_sldl_status,
+    start_sldl_background,
+)
 from mix_id_engine.triage import move_amazing_set_to_favs, safe_trash_deleted_set
 
 logger = logging.getLogger(__name__)
@@ -894,10 +899,14 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
 
     @app.post("/soulseek/run")
     def run_soulseek() -> dict[str, object]:
-        res = run_sldl_batch(app_cfg, db)
-        if res.get("error"):
+        res = start_sldl_background(app_cfg, db)
+        if res.get("error") and not res.get("running"):
             raise HTTPException(status_code=400, detail=str(res["error"]))
         return res
+
+    @app.get("/soulseek/status")
+    def soulseek_status() -> dict[str, object]:
+        return get_sldl_status()
 
     @app.post("/scan")
     def trigger_scan() -> dict[str, int]:

@@ -375,6 +375,8 @@ class _SetsScreenState extends State<SetsScreen> {
                         if (r.cuesCount > 0) '${r.cuesCount} cues',
                         if (r.readyToArchive) 'Ready for Archive',
                       ];
+                      final allIded = r.marksCount > 0 && r.confirmedCount == r.marksCount;
+                      final favsDone = r.marksCount > 0 && r.undownloadedCount == 0;
                       return ListTile(
                         title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
@@ -382,7 +384,42 @@ class _SetsScreenState extends State<SetsScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        trailing: Chip(label: Text(s.verdict)),
+                        trailing: Wrap(
+                          spacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (allIded)
+                              const Chip(
+                                label: Text('IDed'),
+                                backgroundColor: Color(0xFF1B3B2B),
+                                side: BorderSide.none,
+                              ),
+                            if (favsDone)
+                              const Chip(
+                                label: Text('Favs Downloaded'),
+                                backgroundColor: Color(0xFF19354F),
+                                side: BorderSide.none,
+                              ),
+                            if (r.readyToArchive && s.verdict != 'ARCHIVED' && widget.ctrl.engineOnline)
+                              FilledButton.tonal(
+                                onPressed: () async {
+                                  try {
+                                    await widget.ctrl.engine.updateSetVerdict(s.setId, 'ARCHIVED');
+                                    await widget.ctrl.refreshFromEngine();
+                                    if (ctx.mounted) {
+                                      ScaffoldMessenger.of(ctx).showSnackBar(
+                                        SnackBar(content: Text('Closed & archived "${s.title}"')),
+                                      );
+                                    }
+                                  } catch (e) {
+                                    widget.ctrl.reportError('Close set failed: $e');
+                                  }
+                                },
+                                child: const Text('Close Set'),
+                              ),
+                            Chip(label: Text(s.verdict)),
+                          ],
+                        ),
                         onTap: () => Navigator.push(
                           ctx,
                           MaterialPageRoute(

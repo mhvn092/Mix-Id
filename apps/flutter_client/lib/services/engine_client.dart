@@ -311,6 +311,12 @@ class EngineClient {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  Future<Map<String, dynamic>> getSldlStatus() async {
+    final res = await _http.get(_u('/soulseek/status'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
   // --- In-App OAuth & Settings ---
 
   Future<AuthStatus> getGoogleAuthStatus() async {

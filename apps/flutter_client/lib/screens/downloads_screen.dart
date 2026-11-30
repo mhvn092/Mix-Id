@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../state/app_controller.dart';
@@ -14,6 +16,62 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   String _stateFilter = 'QUEUED';
   bool _runningSldl = false;
   String _sldlLogs = '';
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.ctrl.engineOnline) {
+      unawaited(_syncSldlStatus());
+    }
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _syncSldlStatus() async {
+    try {
+      final res = await widget.ctrl.engine.getSldlStatus();
+      final running = res['running'] == true;
+      final logs = (res['logs'] ?? '').toString().trim();
+      if (!mounted) return;
+      setState(() {
+        _runningSldl = running;
+        if (logs.isNotEmpty) _sldlLogs = logs;
+      });
+      if (running && _pollTimer == null) {
+        _startPolling();
+      } else if (!running && _pollTimer != null) {
+        _pollTimer?.cancel();
+        _pollTimer = null;
+        await widget.ctrl.refreshFromEngine();
+        if (mounted) {
+          final err = (res['error'] ?? '').toString();
+          if (err.isNotEmpty) {
+            widget.ctrl.reportError('Soulseek failed: $err');
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
+            );
+          }
+        }
+      }
+    } catch (_) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      if (mounted) setState(() => _runningSldl = false);
+    }
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+      if (mounted) unawaited(_syncSldlStatus());
+    });
+  }
 
   Future<void> _updateTrack(String trackId, String state) async {
     try {
@@ -108,29 +166,36 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                       : () async {
                           setState(() {
                             _runningSldl = true;
-                            _sldlLogs = 'Running Soulseek (sldl)...';
+                            _sldlLogs = 'Starting Soulseek (sldl)...';
                           });
                           try {
                             final res = await widget.ctrl.engine.runSldl();
-                            await widget.ctrl.refreshFromEngine();
+                            final running = res['running'] == true;
                             final logs = (res['logs'] ?? '').toString().trim();
                             if (mounted) {
                               setState(() {
-                                _sldlLogs = logs.isNotEmpty
-                                    ? logs
-                                    : 'Soulseek finished: ${res['downloaded']}/${res['queued']}';
+                                _runningSldl = running;
+                                if (logs.isNotEmpty) _sldlLogs = logs;
                               });
-                              ScaffoldMessenger.of(this.context).showSnackBar(
-                                SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
-                              );
+                            }
+                            if (running) {
+                              _startPolling();
+                            } else {
+                              await widget.ctrl.refreshFromEngine();
+                              if (mounted) {
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                  SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
+                                );
+                              }
                             }
                           } catch (e) {
                             if (mounted) {
-                              setState(() => _sldlLogs = 'Soulseek failed:\n$e');
+                              setState(() {
+                                _runningSldl = false;
+                                _sldlLogs = 'Soulseek failed:\n$e';
+                              });
                             }
                             widget.ctrl.reportError('Soulseek failed: $e');
-                          } finally {
-                            if (mounted) setState(() => _runningSldl = false);
                           }
                         },
                   icon: _runningSldl
