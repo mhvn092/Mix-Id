@@ -209,6 +209,7 @@
     }
     .deck-label { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 700; }
     audio { width: 100%; height: 34px; margin-top: 8px; }
+    .mark-preview { width: min(100%, 240px); display: block; }
     .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
     .muted { color: var(--muted); font-size: 12.5px; }
     label.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); margin-bottom: 11px; }
@@ -323,11 +324,11 @@
       <div class="page-head">
         <h1>Favorites &amp; Soulseek (sldl)</h1>
         <select id="trackFilter" onchange="loadTracks()">
-          <option value="QUEUED">Queued (** &amp; ***)</option>
+          <option value="QUEUED">Queued</option>
           <option value="WATCHLIST_ID">ID Watchlist</option>
           <option value="DOWNLOADED">Downloaded</option>
           <option value="SNIPPET_ARCHIVED">Set Cuts Archived</option>
-          <option value="NOT_QUEUED">Not Queued (* / OK)</option>
+          <option value="NOT_QUEUED">Not Queued</option>
           <option value="SKIPPED">Skipped</option>
           <option value="">All Tracks</option>
         </select>
@@ -673,7 +674,10 @@
               let actionHtml = `<button class="btn sm" onclick="resolveMark('${m.mark_id}')">Identify</button>`;
               if (isConfirmed) {
                 const dlBadge = ct ? `<span class="badge ${ct.download_state}">${ct.download_state}</span>` : '';
-                actionHtml = `<div class="toolbar" style="gap:6px;">${dlBadge}<span class="badge CONFIRMED">✓ Confirmed</span></div>`;
+                const queue = canQueueTrack(ct)
+                  ? `<button class="btn sm" onclick="updateTrackState('${ct.track_id}', 'QUEUED', '${s.set_id}')">Queue</button>`
+                  : '';
+                actionHtml = `<div class="toolbar" style="gap:6px;">${dlBadge}<span class="badge CONFIRMED">✓ Confirmed</span>${queue}</div>`;
               } else if (isId) {
                 actionHtml = `<span class="badge UNRELEASED_ID">ID Watchlist</span>`;
               } else if (m.status === 'NEEDS_REVIEW') {
@@ -683,11 +687,15 @@
                 <div class="mark-row">
                   <div style="min-width:0;">
                     <div>
-                      <span class="stars">${m.rating ? '★'.repeat(m.rating) : 'OK'}</span>
+                      <select class="stars" aria-label="Change rating" onchange="rateMark('${m.mark_id}', '${s.set_id}', this)">
+                        ${[0, 1, 2, 3].map(r => `<option value="${r}" ${r === m.rating ? 'selected' : ''}>${r ? '★'.repeat(r) : 'OK'}</option>`).join('')}
+                      </select>
                       <b>${escapeHtml(m.raw_label || fmtSec(m.start_sec))}</b>
                       ${trackLabel ? `<span style="color:#d6dce8;"> — ${escapeHtml(trackLabel)}</span>` : ''}
                     </div>
                     <div class="muted">${m.status}${m.user_note ? ' • ' + escapeHtml(m.user_note) : ''}</div>
+                    <audio class="mark-preview" aria-label="${isConfirmed ? 'Track preview' : 'Mix clip'}"
+                      controls preload="none" src="/marks/${m.mark_id}/preview" onplay="pauseOtherMarkPreviews(this)"></audio>
                   </div>
                   ${actionHtml}
                 </div>
@@ -703,14 +711,14 @@
                   ? `${c.parsed_artist} - ${c.parsed_title}`
                   : c.raw_entry;
                 const tsText = c.cue_start_sec !== null && c.cue_start_sec !== undefined ? fmtSec(c.cue_start_sec) : `#${c.cue_index + 1}`;
-                const canConfirm = !!(c.parsed_artist && c.parsed_title && c.parsed_title.toUpperCase() !== 'ID');
+                const canConfirm = !!(c.parsed_artist && c.parsed_title && isDownloadableTrack(c.track_kind));
                 return `
                   <div class="mark-row">
                     <div style="min-width:0;">
                       <div><b>${escapeHtml(tsText)}</b> — <span style="color:#d6dce8;">${escapeHtml(label)}</span></div>
                     </div>
                     ${canConfirm
-                      ? `<button class="btn sm good" onclick="queueCueTrack('${s.set_id}', ${Number(c.cue_start_sec || 0)}, '${escapeJs(tsText)}', '${escapeJs(c.parsed_artist)}', '${escapeJs(c.parsed_title)}')">+ Confirm ★★</button>`
+                      ? `<button class="btn sm good" onclick="queueCueTrack('${s.set_id}', ${Number(c.cue_start_sec || 0)}, '${escapeJs(tsText)}', '${escapeJs(c.parsed_artist)}', '${escapeJs(c.parsed_title)}', ${c.cue_index})">Confirm &amp; queue</button>`
                       : `<button class="btn sm" onclick="logCueMark('${s.set_id}', ${Number(c.cue_start_sec || 0)}, '${escapeJs(tsText)}', '${escapeJs(c.raw_entry)}')">+ Mark</button>`
                     }
                   </div>
@@ -798,15 +806,35 @@
       } catch (e) { showError('Log Timestamp', e.message, 'setErrorBox'); }
     }
 
-    async function queueCueTrack(setId, startSec, tsText, artist, title) {
+    function pauseOtherMarkPreviews(active) {
+      for (const preview of document.querySelectorAll('.mark-preview')) {
+        if (preview !== active) preview.pause();
+      }
+    }
+
+    async function rateMark(markId, setId, select) {
+      select.disabled = true;
+      try {
+        await api(`/marks/${markId}`, { method: 'PATCH', body: JSON.stringify({ rating: Number(select.value) }) });
+        await openSet(setId);
+        await loadAll();
+      } catch (e) {
+        select.value = select.querySelector('[selected]').value;
+        showError('Change Rating', e.message, 'setErrorBox');
+      } finally {
+        select.disabled = false;
+      }
+    }
+
+    async function queueCueTrack(setId, startSec, tsText, artist, title, cueIndex) {
       try {
         const m = await api(`/sets/${setId}/marks`, {
           method: 'POST',
-          body: JSON.stringify({ start_sec: startSec, raw_label: tsText, rating: 2, user_note: `${artist} - ${title}`, created_device: 'desktop-ui' }),
+          body: JSON.stringify({ start_sec: startSec, raw_label: tsText, rating: 0, user_note: `${artist} - ${title}`, created_device: 'desktop-ui' }),
         });
         await api(`/marks/${m.mark_id}/confirm`, {
           method: 'POST',
-          body: JSON.stringify({ artist, title, mix_name: '', track_kind: 'RELEASED' }),
+          body: JSON.stringify({ artist, title, cue_index: cueIndex, queue_download: true }),
         });
         toast(`Confirmed & queued: ${artist} - ${title}`);
         await loadAll();
@@ -973,6 +1001,7 @@
                       ${c.track_kind !== 'UNRELEASED_ID' ? `<audio controls src="/candidates/${c.candidate_id}/preview" preload="none"></audio>` : ''}
                       <div class="toolbar" style="margin-top:8px;">
                         <button class="btn sm good" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}')">Confirm Match</button>
+                        ${isDownloadableTrack(c.track_kind) && c.title ? `<button class="btn sm" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist)}','${escapeJs(c.title)}','${escapeJs(c.mix_name)}','${c.track_kind}',true)">Confirm &amp; queue</button>` : ''}
                         ${(c.mashup_parts && c.mashup_parts.length > 1) ? `<button class="btn sm" onclick="confirmMashupParts('${m.mark_id}', ${escapeHtml(JSON.stringify(c.mashup_parts))})">Split Mashup (${c.mashup_parts.length})</button>` : ''}
                         <button class="btn sm warn" onclick="confirmCand('${m.mark_id}','${escapeJs(c.artist || 'Unknown')}','ID','','UNRELEASED_ID')">Mark ID</button>
                         <a class="btn sm" target="_blank" href="https://www.youtube.com/results?search_query=${encodeURIComponent((c.artist || '') + ' ' + (c.title || ''))}">Search YT</a>
@@ -1059,11 +1088,11 @@
       } catch (e) { showError('Windows AI Worker', e.message); }
     }
 
-    async function confirmCand(markId, artist, title, mixName, trackKind) {
+    async function confirmCand(markId, artist, title, mixName, trackKind, queueDownload = false) {
       try {
         await api(`/marks/${markId}/confirm`, {
           method: 'POST',
-          body: JSON.stringify({ artist, title, mix_name: mixName, track_kind: trackKind }),
+          body: JSON.stringify({ artist, title, mix_name: mixName, track_kind: trackKind, queue_download: queueDownload }),
         });
         toast('Confirmed!');
         await loadVerifyMarks();
@@ -1087,6 +1116,15 @@
     }
 
     // --- Tracks & Soulseek ---
+    function isDownloadableTrack(kind) {
+      return kind !== 'UNRELEASED_ID';
+    }
+
+    function canQueueTrack(track) {
+      return track && isDownloadableTrack(track.track_kind) && track.canonical_title.trim()
+        && !['QUEUED', 'DOWNLOADING'].includes(track.download_state);
+    }
+
     async function loadTracks() {
       try {
         const st = document.getElementById('trackFilter').value;
@@ -1103,18 +1141,19 @@
               <span class="badge ${t.download_state}">${t.download_state}</span>
               ${t.download_state !== 'DOWNLOADED' ? `<button class="btn sm good" onclick="updateTrackState('${t.track_id}','DOWNLOADED')">✓ Downloaded</button>` : ''}
               ${t.download_state === 'QUEUED' ? `<button class="btn sm" onclick="updateTrackState('${t.track_id}','SKIPPED')">Skip</button>` : ''}
-              ${t.download_state !== 'QUEUED' && t.download_state !== 'WATCHLIST_ID' ? `<button class="btn sm" onclick="updateTrackState('${t.track_id}','QUEUED')">Queue</button>` : ''}
+              ${canQueueTrack(t) ? `<button class="btn sm" onclick="updateTrackState('${t.track_id}','QUEUED')">Queue</button>` : ''}
             </div>
           </div>
         `).join('') || '<div class="muted">No tracks in this filter.</div>';
       } catch (e) { showError('Load Tracks Failed', e.message); }
     }
 
-    async function updateTrackState(trackId, state) {
+    async function updateTrackState(trackId, state, setId) {
       try {
         await api(`/tracks/${trackId}`, { method: 'PATCH', body: JSON.stringify({ download_state: state }) });
         toast(`Track marked ${state}`);
-        await loadTracks();
+        if (setId) await openSet(setId);
+        else await loadTracks();
         await loadAll();
       } catch (e) { showError('Update Track Failed', e.message); }
     }

@@ -5,6 +5,7 @@ import json
 import logging
 import socket
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -26,13 +27,14 @@ from mix_id_engine.models import (
     PreviewProvider,
     QualityProfile,
     SetVerdict,
+    Track,
     TrackKind,
     TracklistStatus,
     utc_now_iso,
 )
-from mix_id_engine.parser import extract_youtube_id
+from mix_id_engine.parser import classify_and_parse_credit, extract_youtube_id
 from mix_id_engine.pipeline.ai_worker_stage import run_windows_ai_investigation
-from mix_id_engine.pipeline.previews import fetch_preview
+from mix_id_engine.pipeline.previews import PreviewMatch, fetch_preview
 from mix_id_engine.pipeline.runner import (
     apply_cues_to_pending_marks,
     ensure_set_tracklist,
@@ -92,9 +94,13 @@ class CreateMarkRequest(BaseModel):
     start_sec: int
     end_sec: int | None = None
     raw_label: str = ""
-    rating: int = 0
+    rating: int = Field(default=0, ge=0, le=3)
     user_note: str = ""
     created_device: str = "client"
+
+
+class UpdateMarkRequest(BaseModel):
+    rating: int = Field(ge=0, le=3)
 
 
 class ConfirmMarkRequest(BaseModel):
@@ -103,6 +109,8 @@ class ConfirmMarkRequest(BaseModel):
     mix_name: str = ""
     track_kind: TrackKind = TrackKind.RELEASED
     skip_download: bool = False
+    queue_download: bool = False
+    cue_index: int | None = Field(default=None, ge=0)
 
 
 class ResliceRequest(BaseModel):
@@ -572,6 +580,13 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         db.upsert_mark(m)
         return m
 
+    @app.patch("/marks/{mark_id}")
+    def update_mark(mark_id: str, req: UpdateMarkRequest) -> Mark:
+        mark = db.update_mark_rating(mark_id, req.rating)
+        if mark is None:
+            raise HTTPException(status_code=404, detail="Mark not found")
+        return mark
+
     @app.post("/sets/{set_id}/resolve-all")
     async def resolve_all_for_set(set_id: str) -> dict[str, object]:
         s = db.get_set(set_id)
@@ -612,7 +627,37 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         m = db.get_mark(mark_id)
         if not m:
             raise HTTPException(status_code=404, detail="Mark not found")
+        if req.cue_index is not None:
+            cue = next(
+                (c for c in db.get_set_tracklist(m.set_id) if c.cue_index == req.cue_index),
+                None,
+            )
+            if cue is None:
+                raise HTTPException(status_code=404, detail="Tracklist cue not found")
+            parsed = classify_and_parse_credit(cue.raw_entry)
+            req = req.model_copy(update={
+                "artist": parsed.artist,
+                "title": parsed.title,
+                "mix_name": parsed.mix_name,
+                "track_kind": parsed.track_kind,
+            })
+        if req.queue_download and (
+            req.skip_download
+            or req.track_kind == TrackKind.UNRELEASED_ID
+            or not req.title.strip()
+        ):
+            raise HTTPException(status_code=422, detail="Choose an identified track to queue")
         s = db.get_set(m.set_id)
+        preview_url = next(
+            (
+                c.preview_url
+                for c in db.list_candidates(mark_id)
+                if c.preview_url
+                and c.preview_provider != PreviewProvider.YOUTUBE
+                and (c.artist, c.title, c.mix_name) == (req.artist, req.title, req.mix_name)
+            ),
+            "",
+        )
         track = db.upsert_canonical_track(
             artist=req.artist,
             title=req.title,
@@ -620,6 +665,8 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             track_kind=req.track_kind,
             rating=m.rating,
             no_download_set=bool(s.no_download_set) if s else False,
+            queue_download=req.queue_download,
+            preview_url=preview_url,
         )
         if req.skip_download:
             db.update_track_download_state(track.track_id, DownloadState.SKIPPED)
@@ -726,49 +773,79 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Snippet and source file unavailable")
         return FileResponse(path=opus_path, media_type="audio/ogg")
 
+    async def _audio_preview(
+        artist: str,
+        title: str,
+        url: str,
+        on_refresh: Callable[[PreviewMatch], None],
+    ) -> Response:
+        def _as_audio(resp: httpx.Response) -> Response | None:
+            if resp.status_code != 200 or not resp.content:
+                return None
+            media_type = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+            if media_type and not (
+                media_type.startswith("audio/") or media_type in {"application/octet-stream", "video/mp4"}
+            ):
+                return None
+            if not media_type.startswith("audio/") or "m4p" in media_type or "m4a" in media_type:
+                media_type = "audio/mp4"
+            return Response(content=resp.content, media_type=media_type)
+
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            if url and "dzcdn.net" not in url:
+                try:
+                    cached = _as_audio(await client.get(url))
+                    if cached is not None:
+                        return cached
+                except httpx.HTTPError:
+                    pass
+
+            fresh = await fetch_preview(artist, title)
+            if not fresh.preview_url or fresh.provider == PreviewProvider.YOUTUBE:
+                raise HTTPException(status_code=404, detail="No audio preview available")
+            try:
+                audio = _as_audio(await client.get(fresh.preview_url))
+            except httpx.HTTPError as exc:
+                raise HTTPException(status_code=502, detail="Failed to fetch preview audio") from exc
+            if audio is None:
+                raise HTTPException(status_code=502, detail="Failed to fetch preview audio")
+            on_refresh(fresh)
+            return audio
+
     @app.get("/candidates/{candidate_id}/preview")
     async def get_candidate_preview(candidate_id: str) -> Response:
         cand = db.get_candidate(candidate_id)
         if not cand:
             raise HTTPException(status_code=404, detail="Candidate not found")
-
-        url = cand.preview_url
-        provider = cand.preview_provider
-        needs_refresh = (
-            not url
-            or provider == PreviewProvider.YOUTUBE
-            or "dzcdn.net" in url
+        return await _audio_preview(
+            cand.artist,
+            cand.title,
+            cand.preview_url if cand.preview_provider != PreviewProvider.YOUTUBE else "",
+            lambda fresh: db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider),
         )
 
-        def _norm_audio_ctype(raw_ctype: str) -> str:
-            low = raw_ctype.split(";")[0].strip().lower()
-            if "m4p" in low or "m4a" in low:
-                return "audio/mp4"
-            return low or "audio/mp4"
+    async def _track_preview(track: Track) -> Response:
+        return await _audio_preview(
+            track.canonical_artist,
+            track.canonical_title,
+            track.preview_url,
+            lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
+        )
 
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-            if not needs_refresh and url:
+    @app.get("/marks/{mark_id}/preview", response_model=None)
+    async def get_mark_preview(mark_id: str) -> Response:
+        mark = db.get_mark(mark_id)
+        if mark is None:
+            raise HTTPException(status_code=404, detail="Mark not found")
+        if mark.status in {MarkStatus.CONFIRMED, MarkStatus.MASHUP_CONFIRMED}:
+            track = db.get_track(mark.confirmed_track_id)
+            if track and track.track_kind != TrackKind.UNRELEASED_ID:
                 try:
-                    resp = await client.get(url)
-                    if resp.status_code == 200 and resp.content:
-                        return Response(
-                            content=resp.content,
-                            media_type=_norm_audio_ctype(resp.headers.get("content-type", "")),
-                        )
-                except httpx.HTTPError:
-                    pass
-
-            fresh = await fetch_preview(cand.artist, cand.title)
-            if not fresh.preview_url or fresh.provider == PreviewProvider.YOUTUBE:
-                raise HTTPException(status_code=404, detail="No audio preview available")
-            resp = await client.get(fresh.preview_url)
-            if resp.status_code != 200 or not resp.content:
-                raise HTTPException(status_code=502, detail="Failed to fetch preview audio")
-            db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider)
-            return Response(
-                content=resp.content,
-                media_type=_norm_audio_ctype(resp.headers.get("content-type", "")),
-            )
+                    return await _track_preview(track)
+                except HTTPException as exc:
+                    if exc.status_code not in {404, 502}:
+                        raise
+        return await asyncio.to_thread(get_snippet, mark_id)
 
     # --- Tracks & Soulseek ---
 
@@ -781,7 +858,12 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         t = db.get_track(track_id)
         if not t:
             raise HTTPException(status_code=404, detail="Track not found")
-        db.update_track_download_state(track_id, req.download_state, t.downloaded_rel_path)
+        if req.download_state == DownloadState.QUEUED:
+            if t.track_kind == TrackKind.UNRELEASED_ID or not t.canonical_title.strip():
+                raise HTTPException(status_code=422, detail="Choose an identified track to queue")
+            db.queue_track(t)
+        else:
+            db.update_track_download_state(track_id, req.download_state, t.downloaded_rel_path)
         return db.get_track(track_id)
 
     @app.post("/tracks/check-ids")

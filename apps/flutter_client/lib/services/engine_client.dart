@@ -177,6 +177,16 @@ class EngineClient {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  Future<Mark> updateMarkRating(String markId, int rating) async {
+    final res = await _http.patch(
+      _u('/marks/$markId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'rating': rating}),
+    );
+    _ensureOk(res);
+    return Mark.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+  }
+
   Future<Map<String, dynamic>> saveSetCut(String markId, {String artist = '', String title = ''}) async {
     final res = await _http.post(
       _u('/marks/$markId/save-cut'),
@@ -247,6 +257,8 @@ class EngineClient {
     required String title,
     String mixName = '',
     String trackKind = 'RELEASED',
+    bool queueDownload = false,
+    int? cueIndex,
   }) async {
     final res = await _http.post(
       _u('/marks/$markId/confirm'),
@@ -256,6 +268,8 @@ class EngineClient {
         'title': title,
         'mix_name': mixName,
         'track_kind': trackKind,
+        'queue_download': queueDownload,
+        if (cueIndex != null) 'cue_index': cueIndex,
       }),
     );
     _ensureOk(res);
@@ -267,6 +281,8 @@ class EngineClient {
 
   String candidatePreviewUrl(String candidateId) =>
       _u('/candidates/$candidateId/preview').toString();
+
+  String markPreviewUrl(String markId) => _u('/marks/$markId/preview').toString();
 
   Future<List<Track>> listTracks({String? downloadState}) async {
     final res = await _http.get(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/mix_models.dart';
+import '../services/preview_player.dart';
 import '../state/app_controller.dart';
 
 class SetDetailScreen extends StatefulWidget {
@@ -16,6 +17,8 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
   final _scrollCtrl = ScrollController();
   final _tsCtrl = TextEditingController();
   final _noteCtrl = TextEditingController();
+  final _preview = PreviewPlayer();
+  final _updatingMarks = <String>{};
   late MixSet _set;
   List<Mark> _marks = [];
   List<SetTracklistCue> _cues = [];
@@ -37,7 +40,89 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     _scrollCtrl.dispose();
     _tsCtrl.dispose();
     _noteCtrl.dispose();
+    _preview.dispose();
     super.dispose();
+  }
+
+  Future<void> _playMark(Mark mark, Track? track) async {
+    try {
+      if (_preview.value == mark.markId) {
+        await _preview.stop();
+      } else if (widget.ctrl.engineOnline) {
+        await _preview.play(mark.markId, widget.ctrl.engine.markPreviewUrl(mark.markId));
+      } else if (track != null && track.previewUrl.isNotEmpty) {
+        await _preview.play(mark.markId, track.previewUrl);
+      } else if (mark.snippetDriveId.isNotEmpty) {
+        final auth = widget.ctrl.mobileAuth;
+        final headers = await auth.getAuthHeaders();
+        if (!mounted) return;
+        await _preview.play(
+          mark.markId,
+          auth.driveSnippetDownloadUrl(mark.snippetDriveId),
+          headers: headers,
+        );
+      }
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Audio playback failed: $e');
+    }
+  }
+
+  Future<void> _changeMark(Mark mark, Future<void> Function() action) async {
+    if (!_updatingMarks.add(mark.markId)) return;
+    setState(() => _error = '');
+    try {
+      await action();
+      if (mounted) await _loadDetail();
+    } catch (e) {
+      if (mounted) setState(() => _error = 'Update failed: $e');
+    } finally {
+      if (mounted) setState(() => _updatingMarks.remove(mark.markId));
+    }
+  }
+
+  Future<void> _changeRating(Mark mark, int rating) => _changeMark(mark, () async {
+    final updated = await widget.ctrl.changeMarkRating(mark, rating);
+    if (mounted && !widget.ctrl.engineOnline) {
+      setState(() {
+        _marks = [for (final m in _marks) m.markId == updated.markId ? updated : m];
+      });
+    }
+  });
+
+  Future<void> _queueMark(Mark mark, Track? track, List<Candidate> candidates) async {
+    if (track != null) {
+      await _changeMark(mark, () async {
+        await widget.ctrl.engine.updateTrackState(track.trackId, 'QUEUED');
+        await widget.ctrl.refreshFromEngine();
+      });
+      return;
+    }
+    final picked = await showDialog<Candidate>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Confirm and queue a match'),
+        children: [
+          for (final candidate in candidates)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, candidate),
+              child: Text('${candidate.artist} - ${candidate.title}'
+                  '${candidate.mixName.isEmpty ? "" : " (${candidate.mixName})"}'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || picked == null) return;
+    await _changeMark(mark, () async {
+      await widget.ctrl.engine.confirmMark(
+        mark.markId,
+        artist: picked.artist,
+        title: picked.title,
+        mixName: picked.mixName,
+        trackKind: picked.trackKind,
+        queueDownload: true,
+      );
+      await widget.ctrl.refreshFromEngine();
+    });
   }
 
   Future<void> _loadDetail({bool scrollToTop = false}) async {
@@ -180,7 +265,7 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
         setId: _set.setId,
         startSec: tsSec,
         rawLabel: tsText,
-        rating: 2,
+        rating: confirm ? 0 : 2,
         note: cue.rawEntry,
       );
       if (confirm && cue.parsedArtist.isNotEmpty && cue.parsedTitle.isNotEmpty) {
@@ -188,6 +273,8 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
           m.markId,
           artist: cue.parsedArtist,
           title: cue.parsedTitle,
+          cueIndex: cue.cueIndex,
+          queueDownload: true,
         );
       }
       await widget.ctrl.refreshFromEngine();
@@ -290,7 +377,9 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
       }
     }
     try {
-      await widget.ctrl.engine.confirmMark(m.markId, artist: artist, title: title);
+      await widget.ctrl.engine.confirmMark(
+        m.markId, artist: artist, title: title, cueIndex: picked.cueIndex,
+      );
       await widget.ctrl.refreshFromEngine();
       await _loadDetail();
       if (mounted) {
@@ -301,6 +390,96 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     } catch (e) {
       setState(() => _error = 'Assign cue failed: $e');
     }
+  }
+
+  Widget _markTile(Mark mark) {
+    final ctrl = widget.ctrl;
+    final track = mark.confirmedTrack ??
+        ctrl.tracks.where((t) => t.trackId == mark.confirmedTrackId).firstOrNull;
+    final candidate = mark.candidates.firstOrNull;
+    final identified = mark.status == 'CONFIRMED' || mark.status == 'MASHUP_CONFIRMED';
+    final trackLabel = track != null
+        ? '${track.canonicalArtist} - ${track.canonicalTitle}'
+            '${track.mixOrVersion.isEmpty ? "" : " (${track.mixOrVersion})"}'
+        : (candidate == null ? '' : '${candidate.artist} - ${candidate.title}');
+    final ts = mark.rawLabel.isNotEmpty ? mark.rawLabel : formatSeconds(mark.startSec);
+    final busy = _updatingMarks.contains(mark.markId);
+    final queueable = mark.candidates
+        .where((c) => isDownloadableTrackKind(c.trackKind) && c.title.trim().isNotEmpty)
+        .toList();
+    final canQueue = ctrl.engineOnline &&
+        (track?.canQueue ?? (mark.status != 'UNRELEASED_ID' && queueable.isNotEmpty));
+    return ListTile(
+      leading: ValueListenableBuilder(
+        valueListenable: _preview,
+        builder: (context, playing, _) => IconButton(
+          tooltip: playing == mark.markId
+              ? 'Stop preview'
+              : identified ? 'Play track preview' : 'Play mix clip',
+          icon: Icon(playing == mark.markId ? Icons.stop : Icons.play_arrow),
+          onPressed: ctrl.engineOnline ||
+                  (track?.previewUrl.isNotEmpty ?? false) ||
+                  mark.snippetDriveId.isNotEmpty
+              ? () => _playMark(mark, track)
+              : null,
+        ),
+      ),
+      title: Text(trackLabel.isEmpty ? ts : '$ts — $trackLabel'),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text([
+            mark.status,
+            if (track != null) track.downloadState,
+            if (mark.userNote.isNotEmpty) mark.userNote,
+          ].join(' • ')),
+          Wrap(
+            spacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              PopupMenuButton<int>(
+                tooltip: 'Change rating',
+                enabled: !busy,
+                initialValue: mark.rating,
+                onSelected: (rating) => _changeRating(mark, rating),
+                itemBuilder: (context) => [
+                  for (var rating = 0; rating <= 3; rating++)
+                    PopupMenuItem(value: rating, child: Text(rating == 0 ? 'OK' : '★' * rating)),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
+                  child: Text(
+                    mark.rating == 0 ? 'OK' : '★' * mark.rating,
+                    style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              if (canQueue)
+                OutlinedButton(
+                  onPressed: busy ? null : () => _queueMark(mark, track, queueable),
+                  child: Text(track == null ? 'Confirm & queue' : 'Queue'),
+                ),
+              if (_cues.isNotEmpty && ctrl.engineOnline)
+                IconButton(
+                  tooltip: 'Pick ID from cues',
+                  icon: const Icon(Icons.playlist_add_check),
+                  onPressed: busy ? null : () => _pickCueForMark(mark),
+                ),
+              if (ctrl.engineOnline && (mark.status == 'PENDING' || mark.status == 'UNIDENTIFIED'))
+                OutlinedButton(
+                  onPressed: busy ? null : () => _changeMark(mark, () async {
+                    final result = await ctrl.engine.resolveMark(mark.markId);
+                    await ctrl.refreshFromEngine();
+                    final error = (result['error'] ?? '').toString();
+                    if (error.isNotEmpty && mounted) setState(() => _error = error);
+                  }),
+                  child: const Text('Identify'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -456,58 +635,7 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
               child: Column(
                 children: [
                   for (final m in _marks) ...[
-                    Builder(builder: (context) {
-                      final ct = m.confirmedTrack;
-                      final c0 = m.candidates.isNotEmpty ? m.candidates.first : null;
-                      final trackLabel = ct != null
-                          ? '${ct.canonicalArtist} - ${ct.canonicalTitle}${ct.mixOrVersion.isNotEmpty ? " (${ct.mixOrVersion})" : ""}'
-                          : (c0 != null ? '${c0.artist} - ${c0.title}' : '');
-                      final ts = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
-                      final isConfirmed = m.status == 'CONFIRMED' || m.status == 'MASHUP_CONFIRMED';
-                      return ListTile(
-                        leading: Text(
-                          m.rating == 0 ? 'OK' : '★' * m.rating,
-                          style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.bold),
-                        ),
-                        title: Text(trackLabel.isNotEmpty ? '$ts — $trackLabel' : ts),
-                        subtitle: Text('${m.status}${m.userNote.isNotEmpty ? " • ${m.userNote}" : ""}'),
-                        trailing: Wrap(
-                          spacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (_cues.isNotEmpty && widget.ctrl.engineOnline)
-                              IconButton(
-                                tooltip: 'Pick ID from cues',
-                                icon: const Icon(Icons.playlist_add_check),
-                                onPressed: () => _pickCueForMark(m),
-                              ),
-                            if (isConfirmed) ...[
-                              if (ct != null) Chip(label: Text(ct.downloadState)),
-                              const Chip(label: Text('✓ Confirmed')),
-                            ] else if (m.status == 'UNRELEASED_ID')
-                              const Chip(label: Text('ID Watchlist'))
-                            else if (widget.ctrl.engineOnline &&
-                                (m.status == 'PENDING' || m.status == 'UNIDENTIFIED'))
-                              OutlinedButton(
-                                onPressed: () async {
-                                  try {
-                                    final res = await widget.ctrl.engine.resolveMark(m.markId);
-                                    await widget.ctrl.refreshFromEngine();
-                                    await _loadDetail();
-                                    final err = (res['error'] ?? '').toString();
-                                    if (err.isNotEmpty) setState(() => _error = err);
-                                  } catch (e) {
-                                    setState(() => _error = 'Identify failed: $e');
-                                  }
-                                },
-                                child: const Text('Identify'),
-                              )
-                            else
-                              Chip(label: Text(m.status)),
-                          ],
-                        ),
-                      );
-                    }),
+                    _markTile(m),
                     const Divider(height: 1),
                   ],
                 ],
@@ -534,10 +662,10 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                         ),
                         trailing: (cue.parsedArtist.isNotEmpty &&
                                 cue.parsedTitle.isNotEmpty &&
-                                cue.parsedTitle.toUpperCase() != 'ID')
+                                isDownloadableTrackKind(cue.trackKind))
                             ? FilledButton.tonal(
-                                onPressed: () => _queueCueTrack(cue, confirm: true),
-                                child: const Text('+ Confirm ★★'),
+                                onPressed: widget.ctrl.engineOnline ? () => _queueCueTrack(cue, confirm: true) : null,
+                                child: const Text('Confirm & queue'),
                               )
                             : OutlinedButton(
                                 onPressed: () => _queueCueTrack(cue, confirm: false),

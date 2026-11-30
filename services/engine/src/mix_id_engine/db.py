@@ -143,6 +143,11 @@ def _canonical_track_key(artist: str, title: str, mix: str) -> str:
     return f"{artist.strip().lower()}|{title.strip().lower()}|{mix.strip().lower()}"
 
 
+def _soulseek_query(artist: str, title: str, mix: str) -> str:
+    credit = f"{artist} - {title}".strip(" -")
+    return f"{credit} ({mix})" if mix else credit
+
+
 def should_overwrite_lww(
     local_updated_at: str,
     remote_updated_at: str,
@@ -364,6 +369,29 @@ class MixDatabase:
         row = self.conn.execute("SELECT * FROM marks WHERE mark_id = ?", (mark_id,)).fetchone()
         return self._row_to_mark(row) if row else None
 
+    def update_mark_rating(self, mark_id: str, rating: int) -> Mark | None:
+        now = utc_now_iso()
+        with self.conn:
+            row = self.conn.execute(
+                """
+                UPDATE marks SET rating = ?, updated_at = ?, dirty = 1
+                WHERE mark_id = ? RETURNING *
+                """,
+                (rating, now, mark_id),
+            ).fetchone()
+            if row and row["confirmed_track_id"]:
+                track_id = row["confirmed_track_id"]
+                self.conn.execute(
+                    """
+                    UPDATE tracks
+                    SET max_rating = (SELECT MAX(rating) FROM marks WHERE confirmed_track_id = ?),
+                        updated_at = ?, dirty = 1
+                    WHERE track_id = ?
+                    """,
+                    (track_id, now, track_id),
+                )
+        return self._row_to_mark(row) if row else None
+
     def list_marks(
         self, set_id: str | None = None, status: MarkStatus | None = None
     ) -> list[Mark]:
@@ -495,6 +523,7 @@ class MixDatabase:
         track_kind: TrackKind = TrackKind.RELEASED,
         rating: int = 0,
         no_download_set: bool = False,
+        queue_download: bool = False,
         soulseek_query: str = "",
         duration_sec: int | None = None,
         preview_url: str = "",
@@ -502,6 +531,9 @@ class MixDatabase:
         dirty: bool = True,
     ) -> Track:
         key = _canonical_track_key(artist, title, mix_or_version)
+        query = soulseek_query
+        if not query and (queue_download or track_kind in {TrackKind.RELEASED, TrackKind.BOOTLEG_VIP}):
+            query = _soulseek_query(artist, title, mix_or_version)
         existing_row = self.conn.execute(
             "SELECT * FROM tracks WHERE canonical_key = ?", (key,)
         ).fetchone()
@@ -511,7 +543,9 @@ class MixDatabase:
             existing = self._row_to_track(existing_row)
             new_rating = max(existing.max_rating, rating)
             dl_state = existing.download_state
-            if (
+            if queue_download and dl_state not in {DownloadState.DOWNLOADED, DownloadState.DOWNLOADING}:
+                dl_state = DownloadState.QUEUED
+            elif (
                 dl_state == DownloadState.NOT_QUEUED
                 and not no_download_set
                 and track_kind == TrackKind.RELEASED
@@ -528,7 +562,7 @@ class MixDatabase:
                     "duration_sec": existing.duration_sec or duration_sec,
                     "preview_url": existing.preview_url or preview_url,
                     "youtube_url": existing.youtube_url or youtube_url,
-                    "soulseek_query": existing.soulseek_query or soulseek_query,
+                    "soulseek_query": existing.soulseek_query or query,
                     "updated_at": now,
                 }
             )
@@ -537,16 +571,10 @@ class MixDatabase:
 
         if track_kind == TrackKind.UNRELEASED_ID:
             dl_state = DownloadState.WATCHLIST_ID
-        elif not no_download_set and track_kind == TrackKind.RELEASED and rating >= 2:
+        elif queue_download or (not no_download_set and track_kind == TrackKind.RELEASED and rating >= 2):
             dl_state = DownloadState.QUEUED
         else:
             dl_state = DownloadState.NOT_QUEUED
-
-        query = soulseek_query
-        if not query and track_kind in {TrackKind.RELEASED, TrackKind.BOOTLEG_VIP}:
-            query = f"{artist} - {title}".strip(" -")
-            if mix_or_version:
-                query = f"{query} ({mix_or_version})"
 
         track = Track(
             canonical_artist=artist,
@@ -637,6 +665,13 @@ class MixDatabase:
         row = self.conn.execute("SELECT * FROM tracks WHERE track_id = ?", (track_id,)).fetchone()
         return self._row_to_track(row) if row else None
 
+    def update_track_preview(self, track_id: str, preview_url: str) -> None:
+        self.conn.execute(
+            "UPDATE tracks SET preview_url = ?, updated_at = ?, dirty = 1 WHERE track_id = ?",
+            (preview_url, utc_now_iso(), track_id),
+        )
+        self.conn.commit()
+
     def list_tracks(self, download_state: DownloadState | None = None) -> list[Track]:
         if download_state is not None:
             rows = self.conn.execute(
@@ -650,16 +685,30 @@ class MixDatabase:
         return [self._row_to_track(r) for r in rows]
 
     def update_track_download_state(
-        self, track_id: str, state: DownloadState, downloaded_rel_path: str = ""
+        self,
+        track_id: str,
+        state: DownloadState,
+        downloaded_rel_path: str = "",
+        *,
+        soulseek_query: str | None = None,
     ) -> None:
         self.conn.execute(
             """
-            UPDATE tracks SET download_state = ?, downloaded_rel_path = ?, updated_at = ?, dirty = 1
+            UPDATE tracks SET download_state = ?, downloaded_rel_path = ?,
+                soulseek_query = COALESCE(?, soulseek_query), updated_at = ?, dirty = 1
             WHERE track_id = ?
             """,
-            (state.value, downloaded_rel_path, utc_now_iso(), track_id),
+            (state.value, downloaded_rel_path, soulseek_query, utc_now_iso(), track_id),
         )
         self.conn.commit()
+
+    def queue_track(self, track: Track) -> None:
+        query = track.soulseek_query or _soulseek_query(
+            track.canonical_artist, track.canonical_title, track.mix_or_version
+        )
+        self.update_track_download_state(
+            track.track_id, DownloadState.QUEUED, track.downloaded_rel_path, soulseek_query=query
+        )
 
     # --- SetTracklists ---
 

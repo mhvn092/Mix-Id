@@ -284,6 +284,109 @@ def test_tracklist_rematch_replaces_stale_cue_candidates(tmp_path: Path, monkeyp
         db.close()
 
 
+def test_ok_marks_can_queue_and_rerate_their_identified_track(tmp_path: Path) -> None:
+    from mix_id_engine.pipeline.youtube_stage import parse_tracklist_text_block
+
+    cfg = AppConfig(project_root=tmp_path, server={"enable_mdns": False})
+    mix = MixSet(title="Test mix", no_download_set=True)
+    db = MixDatabase(cfg.db_path)
+    db.upsert_set(mix)
+    db.replace_set_tracklist(mix.set_id, parse_tracklist_text_block(
+        mix.set_id, "01:00 Artist - Song (DJ Bootleg)", ""
+    ))
+    db.close()
+
+    with TestClient(create_app(cfg)) as client:
+        def add_mark(rating: int) -> str:
+            return client.post(f"/sets/{mix.set_id}/marks", json={
+                "start_sec": 60, "rating": rating,
+            }).json()["mark_id"]
+
+        def confirm_cue(mark_id: str, queue: bool = False) -> dict:
+            response = client.post(f"/marks/{mark_id}/confirm", json={
+                "artist": "Artist", "title": "Song", "cue_index": 0, "queue_download": queue,
+            })
+            response.raise_for_status()
+            return response.json()["track"]
+
+        mark_id = add_mark(0)
+        track = confirm_cue(mark_id, queue=True)
+        assert track["max_rating"] == 0
+        assert track["download_state"] == "QUEUED"
+        assert track["mix_or_version"] == "DJ Bootleg"
+        track_url = f"/tracks/{track['track_id']}"
+        exported = client.post("/soulseek/export")
+        exported.raise_for_status()
+        assert "Song (DJ Bootleg)" in cfg.resolved_data_dir.joinpath("sldl_queue.csv").read_text()
+
+        other_mark_id = add_mark(3)
+        assert confirm_cue(other_mark_id)["max_rating"] == 3
+        assert client.patch(f"/marks/{mark_id}", json={"rating": 2}).json()["rating"] == 2
+        assert client.get("/tracks").json()[0]["max_rating"] == 3
+        assert client.patch(f"/marks/{other_mark_id}", json={"rating": 0}).json()["rating"] == 0
+        assert client.get("/tracks").json()[0]["max_rating"] == 2
+        assert client.patch(f"/marks/{mark_id}", json={"rating": 4}).status_code == 422
+        assert client.get("/tracks").json()[0]["download_state"] == "QUEUED"
+        assert client.patch(track_url, json={"download_state": "SKIPPED"}).is_success
+        assert client.patch(track_url, json={"download_state": "QUEUED"}).is_success
+
+        mashup = client.post(f"/marks/{add_mark(0)}/confirm", json={
+            "artist": "DJ", "title": "Named Mashup", "track_kind": "MASHUP",
+        }).json()["track"]
+        assert mashup["download_state"] == "NOT_QUEUED"
+        queued_mashup = client.patch(
+            f"/tracks/{mashup['track_id']}", json={"download_state": "QUEUED"}
+        )
+        queued_mashup.raise_for_status()
+        assert queued_mashup.json()["soulseek_query"] == "DJ - Named Mashup"
+
+
+def test_mark_preview_routes_studio_audio_and_mix_clips(tmp_path: Path, monkeypatch) -> None:
+    import httpx
+
+    from mix_id_engine import api
+    from mix_id_engine.models import MarkStatus, PreviewProvider
+    from mix_id_engine.pipeline.previews import PreviewMatch
+
+    cfg = AppConfig(project_root=tmp_path, server={"enable_mdns": False})
+    mix = MixSet(title="Preview test")
+    db = MixDatabase(cfg.db_path)
+    db.upsert_set(mix)
+    track = db.upsert_canonical_track(artist="Main Artist", title="Main Song")
+    confirmed = Mark(set_id=mix.set_id, status=MarkStatus.CONFIRMED, confirmed_track_id=track.track_id)
+    db.upsert_mark(confirmed)
+    unidentified = Mark(set_id=mix.set_id)
+    db.upsert_mark(unidentified)
+    db.close()
+    for mark in (confirmed, unidentified):
+        (cfg.snippets_dir / f"{mark.mark_id}.opus").write_bytes(b"mix clip")
+
+    lookups = []
+
+    async def fake_preview(artist, title):
+        lookups.append((artist, title))
+        return PreviewMatch("https://example.test/audio", PreviewProvider.ITUNES)
+
+    original_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"content-type": "audio/x-m4a"}, content=b"studio preview"
+    ))
+    monkeypatch.setattr(api, "fetch_preview", fake_preview)
+    monkeypatch.setattr(api.httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=transport, **kwargs
+    ))
+    with TestClient(create_app(cfg)) as client:
+        clip = client.get(f"/marks/{unidentified.mark_id}/preview")
+        assert clip.content == b"mix clip"
+        assert lookups == []
+        preview = client.get(f"/marks/{confirmed.mark_id}/preview")
+        assert preview.content == b"studio preview"
+        assert preview.headers["content-type"] == "audio/mp4"
+        assert lookups == [("Main Artist", "Main Song")]
+        transport.handler = lambda _: httpx.Response(404)
+        assert client.get(f"/marks/{confirmed.mark_id}/preview").content == b"mix clip"
+
+
 def test_sockseek_and_sldl_cli_args(tmp_path: Path) -> None:
     from mix_id_engine.soulseek import build_sldl_args
 

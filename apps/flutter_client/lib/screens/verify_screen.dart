@@ -1,11 +1,8 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:just_audio/just_audio.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/mix_models.dart';
+import '../services/preview_player.dart';
 import '../state/app_controller.dart';
 
 class VerifyScreen extends StatefulWidget {
@@ -17,11 +14,9 @@ class VerifyScreen extends StatefulWidget {
 }
 
 class _VerifyScreenState extends State<VerifyScreen> {
-  final AudioPlayer _deckA = AudioPlayer();
-  final AudioPlayer _deckB = AudioPlayer();
-  Process? _linuxPlayerProc;
+  final _preview = PreviewPlayer();
   String _statusFilter = 'NEEDS_REVIEW';
-  String? _playingKey;
+  String? get _playingKey => _preview.value;
   final Map<String, TextEditingController> _artistCtrls = {};
   final Map<String, TextEditingController> _titleCtrls = {};
   final Map<String, TextEditingController> _mixCtrls = {};
@@ -29,9 +24,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
 
   @override
   void dispose() {
-    _linuxPlayerProc?.kill();
-    _deckA.dispose();
-    _deckB.dispose();
+    _preview.dispose();
     for (final c in _artistCtrls.values) {
       c.dispose();
     }
@@ -44,39 +37,11 @@ class _VerifyScreenState extends State<VerifyScreen> {
     super.dispose();
   }
 
-  Future<void> _stopPlayback() async {
-    _linuxPlayerProc?.kill();
-    _linuxPlayerProc = null;
-    try {
-      await _deckA.pause();
-      await _deckB.pause();
-    } on MissingPluginException {
-      // Linux uses ffplay fallback
-    } catch (_) {}
-    if (mounted) setState(() => _playingKey = null);
-  }
+  Future<void> _stopPlayback() => _preview.stop();
 
-  Future<void> _playUrl(String key, String url, {Map<String, String>? headers, required AudioPlayer player}) async {
-    await _stopPlayback();
-    if (Platform.isLinux) {
-      try {
-        _linuxPlayerProc = await Process.start('ffplay', ['-nodisp', '-autoexit', '-loglevel', 'quiet', url]);
-        if (mounted) setState(() => _playingKey = key);
-        _linuxPlayerProc!.exitCode.then((_) {
-          if (mounted && _playingKey == key) {
-            setState(() => _playingKey = null);
-          }
-        });
-        return;
-      } catch (e) {
-        widget.ctrl.reportError('Audio playback failed (ffplay): $e');
-        return;
-      }
-    }
+  Future<void> _playUrl(String key, String url, {Map<String, String>? headers}) async {
     try {
-      await player.setUrl(url, headers: headers);
-      if (mounted) setState(() => _playingKey = key);
-      await player.play();
+      await _preview.play(key, url, headers: headers);
     } catch (e) {
       widget.ctrl.reportError('Audio playback failed: $e');
     }
@@ -88,14 +53,13 @@ class _VerifyScreenState extends State<VerifyScreen> {
       return;
     }
     if (widget.ctrl.engineOnline) {
-      await _playUrl('A:${m.markId}', widget.ctrl.engine.snippetUrl(m.markId, offsetSec: offsetSec), player: _deckA);
+      await _playUrl('A:${m.markId}', widget.ctrl.engine.snippetUrl(m.markId, offsetSec: offsetSec));
     } else if (m.snippetDriveId.isNotEmpty) {
       final headers = await widget.ctrl.mobileAuth.getAuthHeaders();
       await _playUrl(
         'A:${m.markId}',
         widget.ctrl.mobileAuth.driveSnippetDownloadUrl(m.snippetDriveId),
         headers: headers,
-        player: _deckA,
       );
     } else {
       widget.ctrl.reportError('No Wi-Fi engine or Drive snippet available yet.');
@@ -108,7 +72,7 @@ class _VerifyScreenState extends State<VerifyScreen> {
       return;
     }
     if (widget.ctrl.engineOnline && c.trackKind != 'UNRELEASED_ID') {
-      await _playUrl('B:${c.candidateId}', widget.ctrl.engine.candidatePreviewUrl(c.candidateId), player: _deckB);
+      await _playUrl('B:${c.candidateId}', widget.ctrl.engine.candidatePreviewUrl(c.candidateId));
       return;
     }
     if (c.previewUrl.isEmpty || c.previewProvider == 'YOUTUBE') {
@@ -117,11 +81,32 @@ class _VerifyScreenState extends State<VerifyScreen> {
       }
       return;
     }
-    await _playUrl('B:${c.candidateId}', c.previewUrl, player: _deckB);
+    await _playUrl('B:${c.candidateId}', c.previewUrl);
+  }
+
+  Future<void> _confirmCandidate(Mark mark, Candidate candidate, {bool queueDownload = false}) async {
+    try {
+      await widget.ctrl.engine.confirmMark(
+        mark.markId,
+        artist: candidate.artist,
+        title: candidate.title,
+        mixName: candidate.mixName,
+        trackKind: candidate.trackKind,
+        queueDownload: queueDownload,
+      );
+      await widget.ctrl.refreshFromEngine();
+    } catch (e) {
+      widget.ctrl.reportError('Confirm failed: $e');
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _preview,
+    builder: (context, _) => _buildContent(context),
+  );
+
+  Widget _buildContent(BuildContext context) {
     final queue = widget.ctrl.marks.where((m) => m.status == _statusFilter).toList();
 
     return Column(
@@ -321,23 +306,17 @@ class _VerifyScreenState extends State<VerifyScreen> {
                                   ),
                                   FilledButton(
                                     onPressed: widget.ctrl.engineOnline
-                                        ? () async {
-                                            try {
-                                              await widget.ctrl.engine.confirmMark(
-                                                m.markId,
-                                                artist: c.artist,
-                                                title: c.title,
-                                                mixName: c.mixName,
-                                                trackKind: c.trackKind,
-                                              );
-                                              await widget.ctrl.refreshFromEngine();
-                                            } catch (e) {
-                                              widget.ctrl.reportError('Confirm failed: $e');
-                                            }
-                                          }
+                                        ? () => _confirmCandidate(m, c)
                                         : null,
                                     child: const Text('Confirm'),
                                   ),
+                                  if (isDownloadableTrackKind(c.trackKind) && c.title.trim().isNotEmpty)
+                                    OutlinedButton(
+                                      onPressed: widget.ctrl.engineOnline
+                                          ? () => _confirmCandidate(m, c, queueDownload: true)
+                                          : null,
+                                      child: const Text('Confirm & queue'),
+                                    ),
                                   if (c.mashupParts.length > 1)
                                     OutlinedButton(
                                       onPressed: widget.ctrl.engineOnline

@@ -346,6 +346,12 @@ class Track {
   final String downloadedRelPath;
   final String updatedAt;
 
+  bool get canQueue =>
+      isDownloadableTrackKind(trackKind) &&
+      canonicalTitle.trim().isNotEmpty &&
+      downloadState != 'QUEUED' &&
+      downloadState != 'DOWNLOADING';
+
   const Track({
     required this.trackId,
     required this.canonicalArtist,
@@ -409,6 +415,8 @@ class Track {
         'updated_at': updatedAt,
       };
 }
+
+bool isDownloadableTrackKind(String kind) => kind != 'UNRELEASED_ID';
 
 class AuthStatus {
   final bool signedIn;

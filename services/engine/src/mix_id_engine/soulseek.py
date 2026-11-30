@@ -84,8 +84,8 @@ def build_sldl_args(
     return args
 
 
-def export_soulseek_csv(db: MixDatabase, out_csv: Path, *, min_rating: int = 2) -> list[Track]:
-    """Export queued Tracks (ordered *** first, then **) into sldl CSV format."""
+def export_soulseek_csv(db: MixDatabase, out_csv: Path, *, min_rating: int = 0) -> list[Track]:
+    """Export queued tracks in descending rating order into sldl CSV format."""
     tracks = [
         t
         for t in db.list_tracks(download_state=DownloadState.QUEUED)

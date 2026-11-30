@@ -13,6 +13,15 @@ class DownloadsScreen extends StatefulWidget {
 class _DownloadsScreenState extends State<DownloadsScreen> {
   String _stateFilter = 'QUEUED';
 
+  Future<void> _updateTrack(String trackId, String state) async {
+    try {
+      await widget.ctrl.engine.updateTrackState(trackId, state);
+      await widget.ctrl.refreshFromEngine();
+    } catch (e) {
+      widget.ctrl.reportError('Update track failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final list = widget.ctrl.tracks
@@ -29,7 +38,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               for (final entry in const [
-                ('QUEUED', 'Queued (** & ***)'),
+                ('QUEUED', 'Queued'),
                 ('WATCHLIST_ID', 'ID Watchlist'),
                 ('DOWNLOADED', 'Downloaded'),
                 ('SNIPPET_ARCHIVED', 'Set Cuts'),
@@ -132,28 +141,19 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           Chip(label: Text(t.downloadState)),
+                          if (widget.ctrl.engineOnline && t.canQueue)
+                            OutlinedButton(
+                              onPressed: () => _updateTrack(t.trackId, 'QUEUED'),
+                              child: const Text('Queue'),
+                            ),
                           if (widget.ctrl.engineOnline && t.downloadState != 'DOWNLOADED')
                             OutlinedButton(
-                              onPressed: () async {
-                                try {
-                                  await widget.ctrl.engine.updateTrackState(t.trackId, 'DOWNLOADED');
-                                  await widget.ctrl.refreshFromEngine();
-                                } catch (e) {
-                                  widget.ctrl.reportError('Update track failed: $e');
-                                }
-                              },
+                              onPressed: () => _updateTrack(t.trackId, 'DOWNLOADED'),
                               child: const Text('✓ Downloaded'),
                             ),
                           if (widget.ctrl.engineOnline && t.downloadState == 'QUEUED')
                             TextButton(
-                              onPressed: () async {
-                                try {
-                                  await widget.ctrl.engine.updateTrackState(t.trackId, 'SKIPPED');
-                                  await widget.ctrl.refreshFromEngine();
-                                } catch (e) {
-                                  widget.ctrl.reportError('Skip track failed: $e');
-                                }
-                              },
+                              onPressed: () => _updateTrack(t.trackId, 'SKIPPED'),
                               child: const Text('Skip'),
                             ),
                         ],

@@ -272,6 +272,24 @@ class AppController extends ChangeNotifier {
     return m;
   }
 
+  Future<Mark> changeMarkRating(Mark mark, int rating) async {
+    if (engineOnline) {
+      final updated = await engine.updateMarkRating(mark.markId, rating);
+      await refreshFromEngine();
+      return updated;
+    }
+    final updated = Mark.fromJson(
+      {...mark.toMap(), 'rating': rating, 'updated_at': utcNowIso()},
+      setTitle: mark.setTitle,
+      cands: mark.candidates,
+      confirmedTrack: mark.confirmedTrack,
+    );
+    await store.upsertMarks([updated], dirty: true);
+    marks = [for (final m in marks) m.markId == updated.markId ? updated : m];
+    notifyListeners();
+    return updated;
+  }
+
   Future<void> syncAll() async {
     busy = true;
     notifyListeners();
