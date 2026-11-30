@@ -382,6 +382,21 @@ class MixDatabase:
     # --- Candidates ---
 
     def add_candidate(self, cand: Candidate, *, dirty: bool = True) -> None:
+        self._insert_candidate(cand, dirty=dirty)
+        self.conn.commit()
+
+    def replace_tracklist_candidates(self, mark_id: str, candidates: list[Candidate]) -> int:
+        """Refresh cue-derived candidates for one mark and return the count removed."""
+        with self.conn:
+            removed = self.conn.execute(
+                "DELETE FROM candidates WHERE mark_id = ? AND stage_source IN (?, ?)",
+                (mark_id, StageSource.YT_API_COMMENTS.value, StageSource.MIXES_WIKI.value),
+            ).rowcount
+            for cand in candidates:
+                self._insert_candidate(cand, dirty=True)
+        return removed
+
+    def _insert_candidate(self, cand: Candidate, *, dirty: bool) -> None:
         self.conn.execute(
             """
             INSERT OR REPLACE INTO candidates (
@@ -410,7 +425,6 @@ class MixDatabase:
                 int(dirty),
             ),
         )
-        self.conn.commit()
 
     def _row_to_candidate(self, r: sqlite3.Row) -> Candidate:
         return Candidate(

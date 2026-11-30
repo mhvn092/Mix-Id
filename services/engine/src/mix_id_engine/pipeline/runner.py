@@ -110,6 +110,7 @@ async def resolve_mark_stages_0_to_3(
         )
 
     # Stage 3: Physical ±10s Audio Slicing + Shazam / AcoustID
+    cue_count = len(found)
     df = db.get_device_file(mix.set_id)
     if allow_shazam and (not found or all(c.track_kind.value == "UNRELEASED_ID" for c in found)) and df:
         media_path = Path(df.local_uri)
@@ -149,13 +150,16 @@ async def resolve_mark_stages_0_to_3(
                         )
                     break
 
-    for cand in found:
+    removed = db.replace_tracklist_candidates(mark.mark_id, found[:cue_count]) if cues else 0
+    for cand in found[cue_count:]:
         db.add_candidate(cand)
 
     if found:
         new_status = MarkStatus.NEEDS_REVIEW
     elif not allow_shazam:
-        return []
+        if not removed or mark.status != MarkStatus.NEEDS_REVIEW or db.list_candidates(mark.mark_id):
+            return []
+        new_status = MarkStatus.UNIDENTIFIED
     else:
         # Stage 4 handoff: queue asynchronously for the Windows Ollama + SearXNG worker
         new_status = MarkStatus.AI_QUEUED

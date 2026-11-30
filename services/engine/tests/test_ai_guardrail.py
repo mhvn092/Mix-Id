@@ -46,3 +46,16 @@ def test_youtube_tracklist_hero_and_transition_window() -> None:
     raws = [h.cue.raw_entry for h in hits]
     assert any("Track One" in r for r in raws)
     assert any("Track Two" in r for r in raws)
+
+
+def test_out_of_order_duplicate_tracklist_reply_does_not_change_matches() -> None:
+    cues = parse_tracklist_text_block(
+        "set1",
+        "44:52 DRZ - Dance\n45:57 Fred again.. - Victory Lap\n"
+        "56:41 Sub Focus - Elevate\n44:52 DRZ - Dance",
+        "",
+    )
+    hits = resolve_cues_with_transition_window(cues, target_sec=2692)
+    assert [h.cue.raw_entry for h in hits] == ["DRZ - Dance"]
+    hits = resolve_cues_with_transition_window(cues, target_sec=3500)
+    assert [h.cue.raw_entry for h in hits] == ["Sub Focus - Elevate"]

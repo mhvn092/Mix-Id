@@ -238,6 +238,52 @@ def test_extract_tracklist_and_resolve_all(tmp_path: Path, monkeypatch) -> None:
         assert "No local" in r_reslice.json()["error"]
 
 
+def test_tracklist_rematch_replaces_stale_cue_candidates(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from mix_id_engine.models import Candidate, MarkStatus, PreviewProvider, StageSource
+    from mix_id_engine.pipeline import runner
+    from mix_id_engine.pipeline.youtube_stage import parse_tracklist_text_block
+
+    cfg = AppConfig(project_root=tmp_path)
+    mix = MixSet(title="Sub Focus", youtube_id="subfocus")
+    mark = Mark(set_id=mix.set_id, start_sec=2816, status=MarkStatus.NEEDS_REVIEW)
+    stale = Candidate(
+        mark_id=mark.mark_id,
+        stage_source=StageSource.YT_API_COMMENTS,
+        title="Dance",
+        confidence=0.92,
+    )
+    fingerprint = Candidate(mark_id=mark.mark_id, stage_source=StageSource.SHAZAM, rank=3)
+    cues = parse_tracklist_text_block(
+        mix.set_id,
+        "44:52 DRZ - Dance\n45:57 Fred again.. - Victory Lap (Sudley Bootleg)\n"
+        "47:06 Tiësto - Won't Be Possible\n44:52 DRZ - Dance",
+        "",
+    )
+    db = MixDatabase(cfg.db_path)
+    db.upsert_set(mix)
+    db.upsert_mark(mark)
+    db.replace_set_tracklist(mix.set_id, cues)
+    db.add_candidate(stale)
+    db.add_candidate(fingerprint)
+
+    async def fake_preview(*args):
+        return SimpleNamespace(preview_url="", provider=PreviewProvider.NONE, external_url="")
+
+    monkeypatch.setattr(runner, "fetch_preview", fake_preview)
+
+    try:
+        for _ in range(2):
+            assert asyncio.run(runner.apply_cues_to_pending_marks(cfg, db, mix)) == 1
+            candidates = db.list_candidates(mark.mark_id)
+            assert [c.title for c in candidates[:2]] == ["Victory Lap", "Won't Be Possible"]
+            assert [c.candidate_id for c in candidates[2:]] == [fingerprint.candidate_id]
+    finally:
+        db.close()
+
+
 def test_sockseek_and_sldl_cli_args(tmp_path: Path) -> None:
     from mix_id_engine.soulseek import build_sldl_args
 
