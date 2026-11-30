@@ -256,6 +256,10 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     def root_ui() -> FileResponse:
         return FileResponse(Path(__file__).parent / "static" / "index.html")
 
+    @app.get("/favicon.ico")
+    def favicon() -> FileResponse:
+        return FileResponse(Path(__file__).parent / "static" / "favicon.png", media_type="image/png")
+
     @app.get("/health")
     def health() -> dict[str, object]:
         return {"status": "ok", "device": app_cfg.device_name, "stats": db.stats()}
