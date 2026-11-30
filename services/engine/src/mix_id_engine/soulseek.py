@@ -122,6 +122,20 @@ def export_m3u8_playlist(tracks: list[Track], out_m3u8: Path, base_dir: Path | N
     return out_m3u8
 
 
+def _redact_cmd(cmd: list[str]) -> str:
+    redacted: list[str] = []
+    mask_next = False
+    for arg in cmd:
+        if mask_next:
+            redacted.append("***")
+            mask_next = False
+        else:
+            redacted.append(arg)
+            if arg in {"--pass", "--password", "-p"}:
+                mask_next = True
+    return " ".join(redacted)
+
+
 def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     """Export QUEUED tracks, execute sldl if available, and record results."""
     dl_dir = Path(cfg.download_dir).expanduser()
@@ -129,33 +143,48 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
     csv_path = cfg.resolved_data_dir / "sldl_queue.csv"
     tracks = export_soulseek_csv(db, csv_path)
     if not tracks:
-        return {"queued": 0, "downloaded": 0, "error": ""}
+        return {
+            "queued": 0,
+            "downloaded": 0,
+            "error": "",
+            "logs": "No QUEUED tracks found to download.",
+        }
 
     bin_resolved = resolve_soulseek_binary(cfg)
     if not bin_resolved:
+        msg = (
+            f"Soulseek CLI '{cfg.soulseek.sldl_binary}' was not found. "
+            f"Place sockseek/sldl in PATH or data/bin/, or use Export CSV ({csv_path})."
+        )
         return {
             "queued": len(tracks),
             "downloaded": 0,
-            "error": (
-                f"Soulseek CLI '{cfg.soulseek.sldl_binary}' was not found. "
-                f"Place sockseek/sldl in PATH or data/bin/, or use Export CSV ({csv_path})."
-            ),
+            "error": msg,
+            "logs": msg,
         }
 
     cmd = build_sldl_args(cfg, csv_path, dl_dir, binary_path=bin_resolved)
+    cmd_line = _redact_cmd(cmd)
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except FileNotFoundError:
+        msg = (
+            f"Soulseek CLI '{bin_resolved}' could not be executed. "
+            f"Use Export CSV ({csv_path})."
+        )
         return {
             "queued": len(tracks),
             "downloaded": 0,
-            "error": (
-                f"Soulseek CLI '{bin_resolved}' could not be executed. "
-                f"Use Export CSV ({csv_path})."
-            ),
+            "error": msg,
+            "logs": f"$ {cmd_line}\n{msg}",
         }
     downloaded_count = 0
     err_msg = ""
+    log_parts = [f"$ {cmd_line}", f"exit code: {proc.returncode}"]
+    if proc.stdout and proc.stdout.strip():
+        log_parts.append(proc.stdout.strip())
+    if proc.stderr and proc.stderr.strip():
+        log_parts.append(f"[stderr]\n{proc.stderr.strip()}")
     if proc.returncode == 0:
         # Match downloaded files in dl_dir back to tracks
         audio_files = [p for p in dl_dir.rglob("*") if p.is_file()]
@@ -203,4 +232,11 @@ def run_sldl_batch(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
 
     all_downloaded = db.list_tracks(download_state=DownloadState.DOWNLOADED)
     export_m3u8_playlist(all_downloaded, dl_dir / "Mix-ID-Favorites.m3u8", base_dir=dl_dir)
-    return {"queued": len(tracks), "downloaded": downloaded_count, "error": err_msg}
+    log_parts.append(f"Matched {downloaded_count}/{len(tracks)} queued track(s) in {dl_dir}")
+    return {
+        "queued": len(tracks),
+        "downloaded": downloaded_count,
+        "error": err_msg,
+        "returncode": proc.returncode,
+        "logs": "\n".join(log_parts),
+    }

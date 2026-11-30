@@ -12,6 +12,8 @@ class DownloadsScreen extends StatefulWidget {
 
 class _DownloadsScreenState extends State<DownloadsScreen> {
   String _stateFilter = 'QUEUED';
+  bool _runningSldl = false;
+  String _sldlLogs = '';
 
   Future<void> _updateTrack(String trackId, String state) async {
     try {
@@ -101,26 +103,87 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                   child: const Text('Export .m3u8'),
                 ),
                 FilledButton.icon(
-                  onPressed: () async {
-                    try {
-                      final res = await widget.ctrl.engine.runSldl();
-                      await widget.ctrl.refreshFromEngine();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
-                        );
-                      }
-                    } catch (e) {
-                      widget.ctrl.reportError('Soulseek failed: $e');
-                    }
-                  },
-                  icon: const Icon(Icons.download),
-                  label: const Text('Run Soulseek'),
+                  onPressed: _runningSldl
+                      ? null
+                      : () async {
+                          setState(() {
+                            _runningSldl = true;
+                            _sldlLogs = 'Running Soulseek (sldl)...';
+                          });
+                          try {
+                            final res = await widget.ctrl.engine.runSldl();
+                            await widget.ctrl.refreshFromEngine();
+                            final logs = (res['logs'] ?? '').toString().trim();
+                            if (mounted) {
+                              setState(() {
+                                _sldlLogs = logs.isNotEmpty
+                                    ? logs
+                                    : 'Soulseek finished: ${res['downloaded']}/${res['queued']}';
+                              });
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
+                              );
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              setState(() => _sldlLogs = 'Soulseek failed:\n$e');
+                            }
+                            widget.ctrl.reportError('Soulseek failed: $e');
+                          } finally {
+                            if (mounted) setState(() => _runningSldl = false);
+                          }
+                        },
+                  icon: _runningSldl
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download),
+                  label: Text(_runningSldl ? 'Running...' : 'Run Soulseek'),
                 ),
               ],
             ],
           ),
         ),
+        if (_sldlLogs.isNotEmpty)
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0E1320),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.white12),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text(
+                      'SOULSEEK LOGS',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 1),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: _runningSldl ? null : () => setState(() => _sldlLogs = ''),
+                      child: const Text('Clear'),
+                    ),
+                  ],
+                ),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 180),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      _sldlLogs,
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Expanded(
           child: list.isEmpty
               ? const Center(child: Text('No tracks in this filter.'))
