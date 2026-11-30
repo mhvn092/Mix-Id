@@ -120,7 +120,7 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                                     ? logs
                                     : 'Soulseek finished: ${res['downloaded']}/${res['queued']}';
                               });
-                              ScaffoldMessenger.of(context).showSnackBar(
+                              ScaffoldMessenger.of(this.context).showSnackBar(
                                 SnackBar(content: Text('Soulseek finished: ${res['downloaded']}/${res['queued']}')),
                               );
                             }
