@@ -73,21 +73,24 @@ def resolve_cues_with_transition_window(
     cues: list[SetTracklistCue], target_sec: int, window_sec: int = 45
 ) -> list[TracklistHit]:
     """Map timestamp T against cues, surfacing both outgoing & incoming tracks within ±45s blends."""
-    timed = sorted(
+    ordered = sorted(
         (c for c in cues if c.cue_start_sec is not None),
         key=lambda c: (c.cue_start_sec or 0, c.cue_index),
     )
-    if not timed:
-        return []
+    unique: dict[tuple[int, str], SetTracklistCue] = {}
+    for cue in ordered:
+        unique.setdefault((cue.cue_start_sec or 0, cue.raw_entry), cue)
+    timed = list(unique.values())
 
     hits: list[TracklistHit] = []
     seen_indices: set[int] = set()
 
     for idx, cue in enumerate(timed):
         start = cue.cue_start_sec or 0
-        # Derive end from cue_end_sec, or the next cue with a strictly greater start time.
+        # Out-of-order tracklist replies can leave a cached end before the start.
         end = cue.cue_end_sec
-        if end is None:
+        if end is None or end <= start:
+            end = None
             for nxt in timed[idx + 1 :]:
                 if (nxt.cue_start_sec or 0) > start:
                     end = nxt.cue_start_sec
