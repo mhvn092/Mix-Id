@@ -197,7 +197,7 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     }
   }
 
-  Future<void> _pickCueForMark(TimestampMark m) async {
+  Future<void> _pickCueForMark(Mark m) async {
     if (_cues.isEmpty) return;
     final ts = m.rawLabel.isNotEmpty ? m.rawLabel : formatSeconds(m.startSec);
     var query = '';
