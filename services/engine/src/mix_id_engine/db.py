@@ -22,6 +22,8 @@ from mix_id_engine.models import (
     utc_now_iso,
 )
 
+_TRACKLIST_CANDIDATE_SOURCES = (StageSource.YT_API_COMMENTS, StageSource.MIXES_WIKI)
+
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
@@ -390,7 +392,7 @@ class MixDatabase:
         with self.conn:
             removed = self.conn.execute(
                 "DELETE FROM candidates WHERE mark_id = ? AND stage_source IN (?, ?)",
-                (mark_id, StageSource.YT_API_COMMENTS.value, StageSource.MIXES_WIKI.value),
+                (mark_id, *_TRACKLIST_CANDIDATE_SOURCES),
             ).rowcount
             for cand in candidates:
                 self._insert_candidate(cand, dirty=True)
@@ -463,10 +465,24 @@ class MixDatabase:
 
     def list_candidates(self, mark_id: str) -> list[Candidate]:
         rows = self.conn.execute(
-            "SELECT * FROM candidates WHERE mark_id = ? ORDER BY rank ASC, confidence DESC",
-            (mark_id,),
+            """
+            SELECT * FROM candidates WHERE mark_id = ?
+            ORDER BY rank ASC, confidence DESC,
+                CASE WHEN stage_source IN (?, ?) THEN 0 ELSE 1 END,
+                (preview_url <> '') DESC, created_at DESC, candidate_id DESC
+            """,
+            (mark_id, *_TRACKLIST_CANDIDATE_SOURCES),
         ).fetchall()
-        return [self._row_to_candidate(r) for r in rows]
+        candidates: list[Candidate] = []
+        seen_cues: set[tuple[str, str, str]] = set()
+        for row in rows:
+            if row["stage_source"] in _TRACKLIST_CANDIDATE_SOURCES:
+                cue = (row["stage_source"], row["raw_credit"], row["evidence_text"])
+                if cue in seen_cues:
+                    continue
+                seen_cues.add(cue)
+            candidates.append(self._row_to_candidate(row))
+        return candidates
 
     # --- Tracks (Canonical Deduplicated) ---
 

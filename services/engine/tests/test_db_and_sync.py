@@ -3,15 +3,56 @@ from pathlib import Path
 from mix_id_engine.config import AppConfig
 from mix_id_engine.db import MixDatabase, should_overwrite_lww
 from mix_id_engine.models import (
+    Candidate,
     DownloadState,
     Mark,
     MarkStatus,
     MixSet,
     QualityProfile,
     SetVerdict,
+    StageSource,
     TrackKind,
 )
 from mix_id_engine.soulseek import build_sldl_args
+
+
+def test_legacy_cue_candidates_are_deduplicated_and_win_score_ties(tmp_path: Path) -> None:
+    db = MixDatabase(tmp_path / "db.sqlite")
+    try:
+        mix = MixSet(title="Demo")
+        db.upsert_set(mix)
+        mark = Mark(set_id=mix.set_id, start_sec=2410)
+        db.upsert_mark(mark)
+        fingerprint = Candidate(
+            mark_id=mark.mark_id,
+            stage_source=StageSource.SHAZAM,
+            artist="Solitarymaninblack",
+            title="Voodoo People",
+            confidence=0.92,
+        )
+        cue = Candidate(
+            mark_id=mark.mark_id,
+            stage_source=StageSource.YT_API_COMMENTS,
+            raw_credit="The Prodigy - Voodoo People (Delta Heavy Bootleg)",
+            artist="The Prodigy",
+            title="Voodoo People",
+            evidence_text="Cue @ 2365s (±0s)",
+            confidence=0.92,
+            preview_url="https://example.test/preview",
+        )
+        older_cue = Candidate(
+            mark_id=mark.mark_id,
+            stage_source=cue.stage_source,
+            raw_credit=cue.raw_credit,
+            evidence_text=cue.evidence_text,
+            confidence=0.88,
+        )
+        for candidate in (fingerprint, older_cue, cue):
+            db.add_candidate(candidate)
+
+        assert db.list_candidates(mark.mark_id) == [cue, fingerprint]
+    finally:
+        db.close()
 
 
 def test_track_dedup_and_safe_delete_guard(tmp_path: Path) -> None:
