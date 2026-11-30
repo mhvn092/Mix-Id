@@ -319,3 +319,7 @@ def check_ids_cmd(limit: int = typer.Option(25, "--limit")) -> None:
         console.print("[green]ID Watchlist check complete:[/green]", res)
     finally:
         db.close()
+
+
+if __name__ == "__main__":
+    app()
