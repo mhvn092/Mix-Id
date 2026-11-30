@@ -55,6 +55,8 @@ def build_sldl_args(
     args.extend(["--length-tol", str(sc.length_tolerance_sec), "--desperate"])
     if sc.listen_port > 0:
         args.extend(["--listen-port", str(sc.listen_port)])
+    elif is_sockseek:
+        args.append("--no-listen")
     if sc.username:
         args.extend(["--user", sc.username])
     if sc.password:
