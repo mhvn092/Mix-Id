@@ -60,6 +60,9 @@ from mix_id_engine.sheets_sync import (
     sync_with_snippet_upload,
 )
 from mix_id_engine.soulseek import (
+    clean_soulseek_artist,
+    clean_soulseek_artist_variants,
+    clean_soulseek_title,
     export_m3u8_playlist,
     export_soulseek_csv,
     get_sldl_status,
@@ -836,7 +839,11 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         title: str,
         url: str,
         on_refresh: Callable[[PreviewMatch], None],
+        *,
+        extra_pairs: list[tuple[str, str]] | None = None,
     ) -> Response:
+        import re
+
         def _as_audio(resp: httpx.Response) -> Response | None:
             if resp.status_code != 200 or not resp.content:
                 return None
@@ -858,7 +865,31 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 except httpx.HTTPError:
                     pass
 
-            fresh = await fetch_preview(artist, title)
+            clean_a = clean_soulseek_artist(artist)
+            clean_t = clean_soulseek_title(title)
+            var_a = clean_soulseek_artist_variants(artist, title).split(";")[0].strip()
+            base_t = re.sub(r"\s*\([^)]*\)", "", clean_t).strip()
+            raw_pairs = [
+                (artist.strip(), title.strip()),
+                (clean_a, clean_t),
+                (var_a, clean_t),
+                (var_a or clean_a, base_t),
+                *(extra_pairs or []),
+            ]
+            seen_pairs: set[tuple[str, str]] = set()
+            queries: list[tuple[str, str]] = []
+            for a_try, t_try in raw_pairs:
+                key = (a_try.lower(), t_try.lower())
+                if t_try and key not in seen_pairs:
+                    seen_pairs.add(key)
+                    queries.append((a_try, t_try))
+
+            fresh = PreviewMatch()
+            for a_try, t_try in queries:
+                candidate = await fetch_preview(a_try, t_try)
+                if candidate.preview_url and candidate.provider != PreviewProvider.YOUTUBE:
+                    fresh = candidate
+                    break
             if not fresh.preview_url or fresh.provider == PreviewProvider.YOUTUBE:
                 raise HTTPException(status_code=404, detail="No audio preview available")
             try:
@@ -870,16 +901,23 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             on_refresh(fresh)
             return audio
 
-    @app.get("/candidates/{candidate_id}/preview")
+    @app.get("/candidates/{candidate_id}/preview", response_model=None)
     async def get_candidate_preview(candidate_id: str) -> Response:
         cand = db.get_candidate(candidate_id)
         if not cand:
             raise HTTPException(status_code=404, detail="Candidate not found")
+        extra_pairs: list[tuple[str, str]] = []
+        for part in cand.mashup_parts:
+            pa = clean_soulseek_artist(str(part.get("artist") or ""))
+            pt = clean_soulseek_title(str(part.get("title") or ""))
+            if pt:
+                extra_pairs.append((pa, pt))
         return await _audio_preview(
             cand.artist,
             cand.title,
             cand.preview_url if cand.preview_provider != PreviewProvider.YOUTUBE else "",
             lambda fresh: db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider),
+            extra_pairs=extra_pairs,
         )
 
     def _downloaded_track_file_response(track: Track) -> FileResponse | None:
@@ -892,25 +930,12 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         return None
 
     async def _track_preview(track: Track) -> Response:
-        try:
-            return await _audio_preview(
-                track.canonical_artist,
-                track.canonical_title,
-                track.preview_url,
-                lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
-            )
-        except HTTPException as exc:
-            if exc.status_code != 404 or "|" not in track.canonical_artist:
-                raise
-            clean_artist = track.canonical_artist.split("|", 1)[1].split(" and ", 1)[0].strip()
-            if not clean_artist:
-                raise
-            return await _audio_preview(
-                clean_artist,
-                track.canonical_title,
-                "",
-                lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
-            )
+        return await _audio_preview(
+            track.canonical_artist,
+            track.canonical_title,
+            track.preview_url,
+            lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
+        )
 
     @app.get("/marks/{mark_id}/preview", response_model=None)
     async def get_mark_preview(mark_id: str) -> Response:
