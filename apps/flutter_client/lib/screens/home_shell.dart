@@ -34,7 +34,7 @@ class _HomeShellState extends State<HomeShell> {
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Mix-ID'),
+            title: const Text('Mix-ID Studio'),
             actions: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 6),

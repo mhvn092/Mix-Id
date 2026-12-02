@@ -38,10 +38,13 @@ from mix_id_engine.pipeline.previews import PreviewMatch, fetch_preview
 from mix_id_engine.pipeline.runner import (
     apply_cues_to_pending_marks,
     ensure_set_tracklist,
+    get_batch_identify_status,
     recheck_id_watchlist,
     reslice_and_fingerprint_mark,
     resolve_all_pending_for_set,
     resolve_mark_stages_0_to_3,
+    start_batch_identify,
+    stop_batch_identify,
 )
 from mix_id_engine.pipeline.slicer import export_set_rip, slice_snippet
 from mix_id_engine.pipeline.youtube_stage import (
@@ -91,9 +94,14 @@ class ScanImportRequest(BaseModel):
 class UpdateSetRequest(BaseModel):
     verdict: SetVerdict | None = None
     no_download_set: bool | None = None
+    manual_done: bool | None = None
     last_position_sec: int | None = None
     trash_file: bool = False
     force_trash: bool = False
+
+
+class BatchIdentifyRequest(BaseModel):
+    set_ids: list[str] = Field(default_factory=list)
 
 
 class CreateMarkRequest(BaseModel):
@@ -231,23 +239,29 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        import os
+        import threading
+
         scheduler_task: asyncio.Task[None] | None = None
-        if app_cfg.server.enable_mdns:
-            try:
-                ip = _get_lan_ip()
-                zc = Zeroconf()
-                info = ServiceInfo(
-                    "_mixid._tcp.local.",
-                    f"{app_cfg.device_name}._mixid._tcp.local.",
-                    addresses=[socket.inet_aton(ip)],
-                    port=app_cfg.server.port,
-                    properties={"device": app_cfg.device_name},
-                )
-                zc.register_service(info)
-                zc_holder["zc"] = zc
-                zc_holder["info"] = info
-            except Exception:
-                pass
+        if app_cfg.server.enable_mdns and not os.environ.get("PYTEST_CURRENT_TEST"):
+            def _register_mdns() -> None:
+                try:
+                    ip = _get_lan_ip()
+                    zc = Zeroconf()
+                    info = ServiceInfo(
+                        "_mixid._tcp.local.",
+                        f"{app_cfg.device_name}._mixid._tcp.local.",
+                        addresses=[socket.inet_aton(ip)],
+                        port=app_cfg.server.port,
+                        properties={"device": app_cfg.device_name},
+                    )
+                    zc.register_service(info)
+                    zc_holder["zc"] = zc
+                    zc_holder["info"] = info
+                except Exception:
+                    pass
+
+            threading.Thread(target=_register_mdns, daemon=True).start()
         if app_cfg.scheduler.enabled:
             scheduler_task = asyncio.create_task(_scheduler_loop())
         yield
@@ -258,8 +272,9 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         zc = zc_holder.get("zc")
         info = zc_holder.get("info")
         if isinstance(zc, Zeroconf) and isinstance(info, ServiceInfo):
-            zc.unregister_service(info)
-            zc.close()
+            with suppress(Exception):
+                zc.unregister_service(info)
+                zc.close()
         db.close()
 
     app = FastAPI(title="Mix-ID Companion Engine", version="0.1.0", lifespan=lifespan)
@@ -434,6 +449,18 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
     def list_sets_enriched() -> list[dict[str, object]]:
         return db.list_sets_enriched()
 
+    @app.post("/sets/identify-batch")
+    def start_sets_identify_batch(req: BatchIdentifyRequest) -> dict[str, object]:
+        return start_batch_identify(app_cfg, req.set_ids)
+
+    @app.get("/sets/identify-batch/status")
+    def sets_identify_batch_status() -> dict[str, object]:
+        return get_batch_identify_status()
+
+    @app.post("/sets/identify-batch/stop")
+    def stop_sets_identify_batch() -> dict[str, object]:
+        return stop_batch_identify()
+
     @app.post("/sets")
     def create_set(req: CreateSetRequest) -> MixSet:
         yt_id = extract_youtube_id(req.source_url)
@@ -539,6 +566,8 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             updates["verdict"] = req.verdict
         if req.no_download_set is not None:
             updates["no_download_set"] = req.no_download_set
+        if req.manual_done is not None:
+            updates["manual_done"] = req.manual_done
         if req.last_position_sec is not None:
             updates["last_position_sec"] = req.last_position_sec
 

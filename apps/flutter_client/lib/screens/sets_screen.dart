@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
@@ -16,6 +18,90 @@ class SetsScreen extends StatefulWidget {
 class _SetsScreenState extends State<SetsScreen> {
   String _search = '';
   String _subtab = 'all';
+  bool _batchRunning = false;
+  int _batchCompleted = 0;
+  int _batchTotal = 0;
+  String _batchCurrentTitle = '';
+  String _batchLogs = '';
+  Timer? _batchTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.ctrl.engineOnline) {
+      unawaited(_syncBatchStatus());
+    }
+  }
+
+  @override
+  void dispose() {
+    _batchTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _syncBatchStatus() async {
+    try {
+      final res = await widget.ctrl.engine.getBatchIdentifyStatus();
+      final running = res['running'] == true;
+      final completed = (res['completed_sets'] as num?)?.toInt() ?? 0;
+      final total = (res['total_sets'] as num?)?.toInt() ?? 0;
+      final current = (res['current_set_title'] ?? '').toString();
+      final logs = (res['logs'] ?? '').toString().trim();
+      final prevCompleted = _batchCompleted;
+      if (!mounted) return;
+      setState(() {
+        _batchRunning = running;
+        _batchCompleted = completed;
+        _batchTotal = total;
+        _batchCurrentTitle = current;
+        if (logs.isNotEmpty) _batchLogs = logs;
+      });
+      if (completed > prevCompleted) {
+        await widget.ctrl.refreshFromEngine();
+      }
+      if (running && _batchTimer == null) {
+        _startBatchPolling();
+      } else if (!running && _batchTimer != null) {
+        _batchTimer?.cancel();
+        _batchTimer = null;
+        await widget.ctrl.refreshFromEngine();
+      }
+    } catch (_) {
+      _batchTimer?.cancel();
+      _batchTimer = null;
+      if (mounted) setState(() => _batchRunning = false);
+    }
+  }
+
+  void _startBatchPolling() {
+    _batchTimer?.cancel();
+    _batchTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) {
+      if (mounted) unawaited(_syncBatchStatus());
+    });
+  }
+
+  Future<void> _startIdentifyFiltered(List<EnrichedSetRow> targetRows) async {
+    final ids = targetRows
+        .where((r) => r.pendingCount > 0)
+        .map((r) => r.set.setId)
+        .toList();
+    if (ids.isEmpty) return;
+    try {
+      final res = await widget.ctrl.engine.startBatchIdentify(ids);
+      final running = res['running'] == true;
+      if (!mounted) return;
+      setState(() {
+        _batchRunning = running;
+        _batchCompleted = (res['completed_sets'] as num?)?.toInt() ?? 0;
+        _batchTotal = (res['total_sets'] as num?)?.toInt() ?? ids.length;
+        _batchCurrentTitle = (res['current_set_title'] ?? '').toString();
+        _batchLogs = (res['logs'] ?? '').toString().trim();
+      });
+      if (running) _startBatchPolling();
+    } catch (e) {
+      widget.ctrl.reportError('Batch identify failed: $e');
+    }
+  }
 
   Future<void> _showFolderImporterDialog() async {
     if (!widget.ctrl.engineOnline) {
@@ -255,9 +341,11 @@ class _SetsScreenState extends State<SetsScreen> {
     bool isActive(EnrichedSetRow r) =>
         r.set.verdict != 'ARCHIVED' && r.set.verdict != 'DELETED';
     bool isIded(EnrichedSetRow r) =>
-        isActive(r) && r.marksCount > 0 && r.confirmedCount == r.marksCount;
+        isActive(r) &&
+        (r.set.manualDone || (r.marksCount > 0 && r.confirmedCount == r.marksCount));
     bool isFavsDownloaded(EnrichedSetRow r) =>
-        isActive(r) && r.marksCount > 0 && r.undownloadedCount == 0;
+        isActive(r) &&
+        (r.set.manualDone || (r.marksCount > 0 && r.undownloadedCount == 0));
     bool isIdedAndDownloaded(EnrichedSetRow r) =>
         isIded(r) && isFavsDownloaded(r);
 
@@ -288,14 +376,20 @@ class _SetsScreenState extends State<SetsScreen> {
           r.set.localRelPath.toLowerCase().contains(q);
     }).toList();
 
+    final filteredPendingSets = filtered.where((r) => r.pendingCount > 0).length;
+
     return Scaffold(
       body: Column(
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Expanded(
+                SizedBox(
+                  width: 340,
                   child: TextField(
                     decoration: const InputDecoration(
                       prefixIcon: Icon(Icons.search),
@@ -306,13 +400,27 @@ class _SetsScreenState extends State<SetsScreen> {
                     onChanged: (v) => setState(() => _search = v),
                   ),
                 ),
-                const SizedBox(width: 8),
+                if (widget.ctrl.engineOnline && filteredPendingSets > 0)
+                  FilledButton.icon(
+                    onPressed: _batchRunning ? null : () => _startIdentifyFiltered(filtered),
+                    icon: _batchRunning
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_awesome),
+                    label: Text(
+                      _batchRunning
+                          ? 'Batch ($_batchCompleted/$_batchTotal)'
+                          : 'Identify Filtered ($filteredPendingSets)',
+                    ),
+                  ),
                 OutlinedButton.icon(
                   onPressed: _showFolderImporterDialog,
                   icon: const Icon(Icons.folder_open),
                   label: const Text('Import Folder'),
                 ),
-                const SizedBox(width: 8),
                 FilledButton.tonalIcon(
                   onPressed: _showAddSetDialog,
                   icon: const Icon(Icons.add),
@@ -321,6 +429,56 @@ class _SetsScreenState extends State<SetsScreen> {
               ],
             ),
           ),
+          if (_batchLogs.isNotEmpty || _batchRunning)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: const Color(0xFF0E1320),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        _batchRunning
+                            ? 'IDENTIFYING FILTERED ($_batchCompleted/$_batchTotal) • $_batchCurrentTitle'
+                            : 'BATCH IDENTIFY COMPLETE ($_batchCompleted/$_batchTotal)',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                      const Spacer(),
+                      if (_batchRunning)
+                        TextButton(
+                          onPressed: () async {
+                            await widget.ctrl.engine.stopBatchIdentify();
+                            await _syncBatchStatus();
+                          },
+                          child: const Text('Stop'),
+                        )
+                      else
+                        TextButton(
+                          onPressed: () => setState(() => _batchLogs = ''),
+                          child: const Text('Clear'),
+                        ),
+                    ],
+                  ),
+                  if (_batchLogs.isNotEmpty)
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 110),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          _batchLogs,
+                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -399,8 +557,8 @@ class _SetsScreenState extends State<SetsScreen> {
                         if (r.cuesCount > 0) '${r.cuesCount} cues',
                         if (r.readyToArchive) 'Ready for Archive',
                       ];
-                      final allIded = r.marksCount > 0 && r.confirmedCount == r.marksCount;
-                      final favsDone = r.marksCount > 0 && r.undownloadedCount == 0;
+                      final allIded = s.manualDone || (r.marksCount > 0 && r.confirmedCount == r.marksCount);
+                      final favsDone = s.manualDone || (r.marksCount > 0 && r.undownloadedCount == 0);
                       return ListTile(
                         title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
@@ -444,6 +602,37 @@ class _SetsScreenState extends State<SetsScreen> {
                                 child: Text(r.readyToArchive ? 'Close Set' : 'Archive'),
                               ),
                             Chip(label: Text(s.verdict)),
+                            if (widget.ctrl.engineOnline)
+                              PopupMenuButton<String>(
+                                tooltip: 'Set completion actions',
+                                onSelected: (action) async {
+                                  try {
+                                    if (action == 'toggle_manual_done') {
+                                      await widget.ctrl.engine.setManualDone(s.setId, !s.manualDone);
+                                    } else if (action == 'archive') {
+                                      await widget.ctrl.engine.updateSetVerdict(s.setId, 'ARCHIVED');
+                                    }
+                                    await widget.ctrl.refreshFromEngine();
+                                  } catch (e) {
+                                    widget.ctrl.reportError('Set update failed: $e');
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  PopupMenuItem(
+                                    value: 'toggle_manual_done',
+                                    child: Text(
+                                      s.manualDone
+                                          ? 'Clear Manual IDed & Downloaded'
+                                          : 'Mark IDed & Downloaded',
+                                    ),
+                                  ),
+                                  if (s.verdict != 'ARCHIVED')
+                                    const PopupMenuItem(
+                                      value: 'archive',
+                                      child: Text('Close & Archive Set'),
+                                    ),
+                                ],
+                              ),
                           ],
                         ),
                         onTap: () => Navigator.push(

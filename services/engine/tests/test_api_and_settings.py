@@ -473,3 +473,50 @@ def test_sync_downloaded_tracks_uses_sockseek_index_and_serves_audio(tmp_path: P
         assert reclassified.json()["track_kind"] == "RELEASED"
         assert reclassified.json()["download_state"] == "QUEUED"
         assert reclassified.json()["soulseek_query"] == "Sub Focus - How Far"
+
+
+def test_manual_done_batch_status_and_cross_system_reconciliation(tmp_path: Path) -> None:
+    from mix_id_engine.models import DeviceFile
+    from mix_id_engine.scanner import scan_watch_roots
+
+    cfg = AppConfig(project_root=tmp_path, data_dir=str(tmp_path / "data"))
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        s = client.post("/sets", json={"title": "Heilung LIFA Live", "artist": "Heilung"}).json()
+        sid = s["set_id"]
+        client.post(f"/sets/{sid}/marks", json={"start_sec": 300, "rating": 2})
+
+        patched = client.patch(f"/sets/{sid}", json={"manual_done": True})
+        assert patched.status_code == 200
+        assert patched.json()["set"]["manual_done"] is True
+
+        enriched = {row["set"]["set_id"]: row for row in client.get("/sets/enriched").json()}
+        assert enriched[sid]["ready_to_archive"] is True
+
+        status_empty = client.post("/sets/identify-batch", json={"set_ids": []})
+        assert status_empty.status_code == 200
+        assert status_empty.json()["running"] is False
+
+    # Verify cross-system title reconciliation when old device_file path no longer exists
+    from mix_id_engine.db import MixDatabase
+
+    db = MixDatabase(cfg.db_path)
+    try:
+        db.upsert_device_file(
+            DeviceFile(
+                set_id=sid,
+                local_uri="/old/windows/path/Heilung LIFA Live.mp3",
+                file_size=100,
+                mtime_ns=1,
+                fast_hash="oldhash",
+            )
+        )
+        new_root = tmp_path / "linux_mixes"
+        new_root.mkdir()
+        mp3 = new_root / "Heilung LIFA Live.mp3"
+        mp3.write_bytes(b"ID3" + b"\x00" * 1024)
+        res = scan_watch_roots(db, [str(new_root)])
+        assert res["linked_existing"] == 1
+        assert db.get_device_file(sid).local_uri == str(mp3.resolve())  # type: ignore[union-attr]
+    finally:
+        db.close()

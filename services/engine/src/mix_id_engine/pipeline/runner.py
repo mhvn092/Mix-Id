@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from mix_id_engine.config import AppConfig
@@ -127,7 +129,8 @@ async def resolve_mark_stages_0_to_3(
                     cfg.snippets_dir / f"{mark.mark_id}.opus" if idx == 0 else None
                 )
                 wav_out = cfg.snippets_dir / f"{mark.mark_id}_{win.label}.wav"
-                slice_snippet(
+                await asyncio.to_thread(
+                    slice_snippet,
                     media_path,
                     win.start_sec,
                     win.end_sec,
@@ -234,7 +237,13 @@ async def apply_cues_to_pending_marks(cfg: AppConfig, db: MixDatabase, mix: MixS
     return matched
 
 
-async def resolve_all_pending_for_set(cfg: AppConfig, db: MixDatabase, mix: MixSet) -> dict[str, object]:
+async def resolve_all_pending_for_set(
+    cfg: AppConfig,
+    db: MixDatabase,
+    mix: MixSet,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+) -> dict[str, object]:
     """Fetch tracklist once for the set, then resolve all PENDING/UNIDENTIFIED marks."""
     errors: list[str] = []
     cues, cue_err = await ensure_set_tracklist(cfg, db, mix, force=False)
@@ -252,6 +261,8 @@ async def resolve_all_pending_for_set(cfg: AppConfig, db: MixDatabase, mix: MixS
     processed = 0
 
     for m in pending:
+        if should_stop and should_stop():
+            break
         processed += 1
         try:
             await resolve_mark_stages_0_to_3(
@@ -318,7 +329,8 @@ async def reslice_and_fingerprint_mark(
         center = min(max(0, mix.duration_sec - 10), center)
     opus_out = cfg.snippets_dir / f"{mark.mark_id}.opus"
     wav_out = cfg.snippets_dir / f"{mark.mark_id}_reslice.wav"
-    slice_snippet(
+    await asyncio.to_thread(
+        slice_snippet,
         Path(df.local_uri),
         max(0, center - 10),
         center + 10,
@@ -410,3 +422,137 @@ async def recheck_id_watchlist(
         "newly_identified": newly_identified,
         "errors": errors,
     }
+
+
+_BATCH_LOCK = threading.RLock()
+_BATCH_STATE: dict[str, object] = {
+    "running": False,
+    "cancel_requested": False,
+    "total_sets": 0,
+    "completed_sets": 0,
+    "current_set_title": "",
+    "needs_review": 0,
+    "ai_queued": 0,
+    "errors": [],
+    "logs": [],
+}
+
+
+def get_batch_identify_status() -> dict[str, object]:
+    with _BATCH_LOCK:
+        return {
+            "running": _BATCH_STATE["running"],
+            "cancel_requested": _BATCH_STATE["cancel_requested"],
+            "total_sets": _BATCH_STATE["total_sets"],
+            "completed_sets": _BATCH_STATE["completed_sets"],
+            "current_set_title": _BATCH_STATE["current_set_title"],
+            "needs_review": _BATCH_STATE["needs_review"],
+            "ai_queued": _BATCH_STATE["ai_queued"],
+            "errors": list(_BATCH_STATE["errors"]),  # type: ignore[arg-type]
+            "logs": "\n".join(_BATCH_STATE["logs"]),  # type: ignore[arg-type]
+        }
+
+
+def stop_batch_identify() -> dict[str, object]:
+    with _BATCH_LOCK:
+        if _BATCH_STATE["running"]:
+            _BATCH_STATE["cancel_requested"] = True
+            logs: list[str] = _BATCH_STATE["logs"]  # type: ignore[assignment]
+            logs.append("Stop requested — finishing active mark...")
+    return get_batch_identify_status()
+
+
+def _append_batch_log(line: str) -> None:
+    with _BATCH_LOCK:
+        logs: list[str] = _BATCH_STATE["logs"]  # type: ignore[assignment]
+        logs.append(line)
+        if len(logs) > 300:
+            del logs[: len(logs) - 300]
+
+
+def start_batch_identify(cfg: AppConfig, set_ids: list[str]) -> dict[str, object]:
+    """Identify pending marks across multiple sets one-by-one in a background thread."""
+    with _BATCH_LOCK:
+        if _BATCH_STATE["running"]:
+            return get_batch_identify_status()
+        clean_ids = [sid for sid in set_ids if sid]
+        if not clean_ids:
+            _BATCH_STATE.update(
+                {
+                    "running": False,
+                    "cancel_requested": False,
+                    "total_sets": 0,
+                    "completed_sets": 0,
+                    "current_set_title": "",
+                    "needs_review": 0,
+                    "ai_queued": 0,
+                    "errors": [],
+                    "logs": ["No sets with pending marks in current filter."],
+                }
+            )
+            return get_batch_identify_status()
+        _BATCH_STATE.update(
+            {
+                "running": True,
+                "cancel_requested": False,
+                "total_sets": len(clean_ids),
+                "completed_sets": 0,
+                "current_set_title": "Starting...",
+                "needs_review": 0,
+                "ai_queued": 0,
+                "errors": [],
+                "logs": [f"Queued {len(clean_ids)} set(s) for sequential identification..."],
+            }
+        )
+
+    def _is_cancelled() -> bool:
+        with _BATCH_LOCK:
+            return bool(_BATCH_STATE["cancel_requested"])
+
+    def _worker() -> None:
+        worker_db = MixDatabase(cfg.db_path)
+        try:
+            for sid in clean_ids:
+                if _is_cancelled():
+                    _append_batch_log("Stopped by user.")
+                    break
+                mix = worker_db.get_set(sid)
+                if not mix:
+                    with _BATCH_LOCK:
+                        _BATCH_STATE["completed_sets"] = int(_BATCH_STATE["completed_sets"]) + 1  # type: ignore[arg-type]
+                    continue
+                with _BATCH_LOCK:
+                    _BATCH_STATE["current_set_title"] = mix.title
+                _append_batch_log(f"▶ Identifying: {mix.title}")
+                try:
+                    res = asyncio.run(
+                        resolve_all_pending_for_set(cfg, worker_db, mix, should_stop=_is_cancelled)
+                    )
+                    nr = int(res.get("needs_review") or 0)  # type: ignore[arg-type]
+                    aq = int(res.get("ai_queued") or 0)  # type: ignore[arg-type]
+                    proc = int(res.get("processed") or 0)  # type: ignore[arg-type]
+                    errs = [str(e) for e in (res.get("errors") or [])]  # type: ignore[attr-defined]
+                    with _BATCH_LOCK:
+                        _BATCH_STATE["completed_sets"] = int(_BATCH_STATE["completed_sets"]) + 1  # type: ignore[arg-type]
+                        _BATCH_STATE["needs_review"] = int(_BATCH_STATE["needs_review"]) + nr  # type: ignore[arg-type]
+                        _BATCH_STATE["ai_queued"] = int(_BATCH_STATE["ai_queued"]) + aq  # type: ignore[arg-type]
+                        if errs:
+                            state_errs: list[str] = _BATCH_STATE["errors"]  # type: ignore[assignment]
+                            state_errs.extend(errs[:3])
+                    _append_batch_log(
+                        f"✓ {mix.title}: {proc} mark(s) processed ({nr} review, {aq} AI queued)"
+                    )
+                except Exception as exc:
+                    with _BATCH_LOCK:
+                        _BATCH_STATE["completed_sets"] = int(_BATCH_STATE["completed_sets"]) + 1  # type: ignore[arg-type]
+                        state_errs = _BATCH_STATE["errors"]  # type: ignore[assignment]
+                        state_errs.append(f"{mix.title}: {exc}")
+                    _append_batch_log(f"✗ {mix.title}: {exc}")
+        finally:
+            worker_db.close()
+            with _BATCH_LOCK:
+                _BATCH_STATE["running"] = False
+                _BATCH_STATE["current_set_title"] = ""
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return get_batch_identify_status()

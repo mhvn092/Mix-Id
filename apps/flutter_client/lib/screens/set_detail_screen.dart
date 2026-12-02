@@ -197,6 +197,30 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
     }
   }
 
+  Future<void> _toggleManualDone(bool value) async {
+    if (!widget.ctrl.engineOnline) return;
+    try {
+      setState(() => _error = '');
+      final updated = await widget.ctrl.engine.setManualDone(_set.setId, value);
+      _set = updated;
+      await widget.ctrl.refreshFromEngine();
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              value
+                  ? 'Marked "${_set.title}" as IDed & Downloaded'
+                  : 'Cleared manual IDed & Downloaded override',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      setState(() => _error = 'Update failed: $e');
+    }
+  }
+
   Future<void> _extractTracklist() async {
     setState(() {
       _error = '';
@@ -644,6 +668,12 @@ class _SetDetailScreenState extends State<SetDetailScreen> {
                   label: Text(entry.$2),
                   selected: _set.verdict == entry.$1,
                   onSelected: (_) => _changeVerdict(entry.$1, trashFile: entry.$1 == 'DELETE'),
+                ),
+              if (widget.ctrl.engineOnline)
+                FilterChip(
+                  label: const Text('Manual IDed & Downloaded'),
+                  selected: _set.manualDone,
+                  onSelected: _toggleManualDone,
                 ),
               if (widget.ctrl.engineOnline && (_set.sourceUrl.isNotEmpty || _set.youtubeId.isNotEmpty))
                 OutlinedButton.icon(

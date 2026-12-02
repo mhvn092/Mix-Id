@@ -174,8 +174,9 @@ def _best_title_match(db: MixDatabase, candidate_title: str, duration_sec: int) 
     best_score = 0.0
     best_set: MixSet | None = None
     for s in db.list_sets():
-        # Do not fuzzy-merge a distinct file on disk into a set already bound to another file
-        if db.get_device_file(s.set_id) is not None:
+        # Do not fuzzy-merge a distinct existing file on disk into a set already bound to another live file
+        df = db.get_device_file(s.set_id)
+        if df is not None and Path(df.local_uri).exists():
             continue
         score = titles_match_safely(candidate_title, s.title)
         if score == 0.0:

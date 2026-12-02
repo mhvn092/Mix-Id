@@ -52,6 +52,7 @@ class MixSet {
   final int durationSec;
   final String verdict;
   final bool noDownloadSet;
+  final bool manualDone;
   final String tracklistStatus;
   final String tracklistSourceUrl;
   final int lastPositionSec;
@@ -71,6 +72,7 @@ class MixSet {
     this.durationSec = 0,
     this.verdict = 'LISTENING',
     this.noDownloadSet = false,
+    this.manualDone = false,
     this.tracklistStatus = 'NONE',
     this.tracklistSourceUrl = '',
     this.lastPositionSec = 0,
@@ -98,6 +100,7 @@ class MixSet {
         durationSec: (j['duration_sec'] as num?)?.toInt() ?? 0,
         verdict: (j['verdict'] ?? 'LISTENING') as String,
         noDownloadSet: j['no_download_set'] == true || j['no_download_set'] == 1,
+        manualDone: j['manual_done'] == true || j['manual_done'] == 1,
         tracklistStatus: (j['tracklist_status'] ?? 'NONE') as String,
         tracklistSourceUrl: (j['tracklist_source_url'] ?? '') as String,
         lastPositionSec: (j['last_position_sec'] as num?)?.toInt() ?? 0,

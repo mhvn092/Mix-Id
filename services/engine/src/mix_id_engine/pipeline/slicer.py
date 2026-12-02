@@ -69,6 +69,7 @@ def slice_snippet(
             ],
             capture_output=True,
             check=True,
+            timeout=30,
         )
 
     if out_wav is not None:
@@ -94,6 +95,7 @@ def slice_snippet(
             ],
             capture_output=True,
             check=True,
+            timeout=30,
         )
 
     return out_opus, out_wav

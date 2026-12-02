@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -28,7 +29,7 @@ async def _recognize_with_shazam(wav_path: Path) -> FingerprintMatch | None:
         from shazamio import Shazam  # type: ignore[import-not-found]
 
         shazam = Shazam()
-        out = await shazam.recognize(str(wav_path))
+        out = await asyncio.wait_for(shazam.recognize(str(wav_path)), timeout=12.0)
         track = out.get("track") if isinstance(out, dict) else None
         if track and track.get("title"):
             return FingerprintMatch(
@@ -98,7 +99,7 @@ async def fingerprint_audio_slice(cfg: AppConfig, wav_path: Path) -> list[Finger
     shazam_hit = await _recognize_with_shazam(wav_path)
     if shazam_hit:
         matches.append(shazam_hit)
-    acoustid_hit = _recognize_with_acoustid(cfg, wav_path)
+    acoustid_hit = await asyncio.to_thread(_recognize_with_acoustid, cfg, wav_path)
     if acoustid_hit:
         matches.append(acoustid_hit)
     return matches

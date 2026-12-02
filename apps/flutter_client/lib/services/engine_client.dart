@@ -126,6 +126,39 @@ class EngineClient {
     return MixSet.fromJson(body['set'] as Map<String, dynamic>);
   }
 
+  Future<MixSet> setManualDone(String setId, bool manualDone) async {
+    final res = await _http.patch(
+      _u('/sets/$setId'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'manual_done': manualDone}),
+    );
+    _ensureOk(res);
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return MixSet.fromJson(body['set'] as Map<String, dynamic>);
+  }
+
+  Future<Map<String, dynamic>> startBatchIdentify(List<String> setIds) async {
+    final res = await _http.post(
+      _u('/sets/identify-batch'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'set_ids': setIds}),
+    );
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> getBatchIdentifyStatus() async {
+    final res = await _http.get(_u('/sets/identify-batch/status'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> stopBatchIdentify() async {
+    final res = await _http.post(_u('/sets/identify-batch/stop'));
+    _ensureOk(res);
+    return jsonDecode(res.body) as Map<String, dynamic>;
+  }
+
   Future<List<Mark>> listMarks({String? status}) async {
     final res = await _http.get(
       _u('/marks', status != null && status.isNotEmpty ? {'status': status} : null),

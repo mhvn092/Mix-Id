@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS sets (
     duration_sec INTEGER NOT NULL DEFAULT 0,
     verdict TEXT NOT NULL DEFAULT 'LISTENING',
     no_download_set INTEGER NOT NULL DEFAULT 0,
+    manual_done INTEGER NOT NULL DEFAULT 0,
     tracklist_status TEXT NOT NULL DEFAULT 'NONE',
     tracklist_source_url TEXT NOT NULL DEFAULT '',
     last_position_sec INTEGER NOT NULL DEFAULT 0,
@@ -171,6 +172,14 @@ class MixDatabase:
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA_SQL)
+        set_cols = {
+            r[1] for r in self.conn.execute("PRAGMA table_info(sets)").fetchall()
+        }
+        if "manual_done" not in set_cols:
+            self.conn.execute(
+                "ALTER TABLE sets ADD COLUMN manual_done INTEGER NOT NULL DEFAULT 0"
+            )
+            self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -182,10 +191,10 @@ class MixDatabase:
             """
             INSERT INTO sets (
                 set_id, title, artist, event_or_series, source_url, youtube_id,
-                fast_hash, local_rel_path, duration_sec, verdict, no_download_set,
+                fast_hash, local_rel_path, duration_sec, verdict, no_download_set, manual_done,
                 tracklist_status, tracklist_source_url, last_position_sec, notes,
                 created_at, updated_at, dirty
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(set_id) DO UPDATE SET
                 title=excluded.title,
                 artist=excluded.artist,
@@ -197,6 +206,7 @@ class MixDatabase:
                 duration_sec=excluded.duration_sec,
                 verdict=excluded.verdict,
                 no_download_set=excluded.no_download_set,
+                manual_done=excluded.manual_done,
                 tracklist_status=excluded.tracklist_status,
                 tracklist_source_url=excluded.tracklist_source_url,
                 last_position_sec=excluded.last_position_sec,
@@ -216,6 +226,7 @@ class MixDatabase:
                 item.duration_sec,
                 item.verdict.value,
                 int(item.no_download_set),
+                int(item.manual_done),
                 item.tracklist_status.value,
                 item.tracklist_source_url,
                 item.last_position_sec,
@@ -240,6 +251,7 @@ class MixDatabase:
             duration_sec=row["duration_sec"],
             verdict=SetVerdict(row["verdict"]),
             no_download_set=bool(row["no_download_set"]),
+            manual_done=bool(row["manual_done"]) if "manual_done" in row.keys() else False,
             tracklist_status=TracklistStatus(row["tracklist_status"]),
             tracklist_source_url=row["tracklist_source_url"],
             last_position_sec=row["last_position_sec"],
@@ -871,10 +883,15 @@ class MixDatabase:
             ready = (
                 s.verdict != SetVerdict.ARCHIVED
                 and s.verdict != SetVerdict.DELETED
-                and (total > 0 or s.no_download_set)
-                and pending == 0
-                and review == 0
-                and (s.no_download_set or undl == 0)
+                and (
+                    s.manual_done
+                    or (
+                        (total > 0 or s.no_download_set)
+                        and pending == 0
+                        and review == 0
+                        and (s.no_download_set or undl == 0)
+                    )
+                )
             )
             result.append(
                 {

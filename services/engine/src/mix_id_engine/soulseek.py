@@ -309,7 +309,7 @@ def sync_downloaded_tracks(cfg: AppConfig, db: MixDatabase) -> dict[str, object]
     }
 
 
-_SLDL_LOCK = threading.Lock()
+_SLDL_LOCK = threading.RLock()
 _SLDL_STATE: dict[str, object] = {
     "running": False,
     "queued": 0,
