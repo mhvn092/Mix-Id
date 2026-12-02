@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import threading
+import unicodedata
 from pathlib import Path
 
 from mix_id_engine.config import AppConfig
@@ -14,9 +15,74 @@ from mix_id_engine.models import DownloadState, QualityProfile, Track
 BANNED_SET_KEYWORDS = ("live set", "boiler room", "tomorrowland", "full set", "continuous mix")
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".opus", ".ogg", ".aac"}
 
+_FOLD_MAP = str.maketrans(
+    {
+        "ø": "o",
+        "Ø": "O",
+        "ł": "l",
+        "Ł": "L",
+        "ß": "ss",
+        "æ": "ae",
+        "Æ": "AE",
+        "œ": "oe",
+        "Œ": "OE",
+        "’": "'",
+        "‘": "'",
+        "“": '"',
+        "”": '"',
+        "–": "-",
+        "—": "-",
+    }
+)
+
+
+def _fold_ascii(text: str) -> str:
+    folded = text.translate(_FOLD_MAP)
+    norm = unicodedata.normalize("NFKD", folded)
+    return "".join(ch for ch in norm if not unicodedata.combining(ch))
+
 
 def _norm_match_text(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    return re.sub(r"[^a-z0-9]+", " ", _fold_ascii(text).lower()).strip()
+
+
+def clean_soulseek_artist(artist: str) -> str:
+    """Clean artist credit for Soulseek CSV queries without altering stored DB metadata."""
+    orig = artist.strip()
+    if not orig:
+        return ""
+    s = _fold_ascii(orig)
+    s = re.sub(r"\s*\|.*$", "", s)
+    s = re.sub(r"\s+(?:ft\.?|feat\.?|featuring)\b.*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\.{2,}", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;-")
+    return s or _fold_ascii(orig).strip()
+
+
+def clean_soulseek_title(title: str) -> str:
+    """Clean track title (brackets, truncated labels, smart quotes, feat.) for Soulseek CSV."""
+    orig = title.strip()
+    if not orig:
+        return ""
+    s = _fold_ascii(orig)
+    # Strip complete or truncated/unclosed bracketed tags like [ATLANTIC (WARNER MUSIC
+    s = re.sub(r"\s*\[[^\]]*\]?", " ", s)
+    # Strip feat/ft clauses inside parens or trailing
+    s = re.sub(r"\s*\((?:ft\.?|feat\.?|featuring)\b[^)]*\)", " ", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:ft\.?|feat\.?|featuring)\b.*$", "", s, flags=re.IGNORECASE)
+    # Strip generic noise tags
+    s = re.sub(
+        r"\s*\((?:official\s+(?:audio|video|lyric\s+video|visualizer)|original\s+mix|radio\s+edit|full\s+show)\)",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    # Unclosed '(' like "(Tiesto Rework" -> remove bare '(' so words remain searchable
+    if s.count("(") > s.count(")"):
+        s = s.replace("(", " ")
+    s = re.sub(r"\.{2,}", " ", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,;-")
+    return s or _fold_ascii(orig).strip()
 
 
 def _parse_sockseek_indexes(
@@ -86,7 +152,16 @@ def build_sldl_args(
 
     args = [bin_resolved, str(csv_path)]
     if is_sockseek:
-        args.extend(["-o", str(download_dir), "--no-progress", "--no-config"])
+        args.extend(
+            [
+                "-o",
+                str(download_dir),
+                "--no-progress",
+                "--no-config",
+                "--remove-ft",
+                "--remove-brackets",
+            ]
+        )
     else:
         args.extend(["--path", str(download_dir), "--print", "results"])
 
@@ -139,7 +214,14 @@ def export_soulseek_csv(db: MixDatabase, out_csv: Path, *, min_rating: int = 0) 
                 if t.mix_or_version
                 else t.canonical_title
             )
-            writer.writerow([t.canonical_artist, title_full, "", t.duration_sec or ""])
+            writer.writerow(
+                [
+                    clean_soulseek_artist(t.canonical_artist),
+                    clean_soulseek_title(title_full),
+                    "",
+                    t.duration_sec or "",
+                ]
+            )
     return tracks
 
 
@@ -196,18 +278,29 @@ def _match_downloaded_tracks_detailed(
             else t.canonical_title
         )
         na = _norm_match_text(t.canonical_artist)
+        na_clean = _norm_match_text(clean_soulseek_artist(t.canonical_artist))
         nt_full = _norm_match_text(title_full)
+        nt_clean = _norm_match_text(clean_soulseek_title(title_full))
         nt_base = _norm_match_text(t.canonical_title)
 
-        match = by_at.get((na, nt_full)) or by_at.get((na, nt_base))
+        match = (
+            by_at.get((na, nt_full))
+            or by_at.get((na_clean, nt_clean))
+            or by_at.get((na, nt_base))
+            or by_at.get((na_clean, nt_base))
+        )
         if not match:
-            for nt_try in (nt_full, nt_base):
+            for nt_try in (nt_full, nt_clean, nt_base):
                 candidates = by_title.get(nt_try, [])
                 if len(candidates) == 1:
                     match = candidates[0][1]
                     break
                 for cand_artist, cand_path in candidates:
-                    if cand_artist and (cand_artist in na or na in cand_artist):
+                    if cand_artist and (
+                        cand_artist in na
+                        or na in cand_artist
+                        or (na_clean and (cand_artist in na_clean or na_clean in cand_artist))
+                    ):
                         match = cand_path
                         break
                 if match:

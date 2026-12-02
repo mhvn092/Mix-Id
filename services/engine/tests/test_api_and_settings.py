@@ -398,6 +398,8 @@ def test_sockseek_and_sldl_cli_args(tmp_path: Path) -> None:
     assert sock_args[0] == "/usr/local/bin/sockseek"
     assert "-o" in sock_args
     assert "--no-progress" in sock_args
+    assert "--remove-ft" in sock_args
+    assert "--remove-brackets" in sock_args
     assert "--print" not in sock_args
 
     sldl_args = build_sldl_args(cfg, csv_path, dl_dir, binary_path="sldl")
@@ -518,5 +520,66 @@ def test_manual_done_batch_status_and_cross_system_reconciliation(tmp_path: Path
         res = scan_watch_roots(db, [str(new_root)])
         assert res["linked_existing"] == 1
         assert db.get_device_file(sid).local_uri == str(mp3.resolve())  # type: ignore[union-attr]
+    finally:
+        db.close()
+
+
+def test_soulseek_csv_sanitization_and_index_matching(tmp_path: Path) -> None:
+    import csv as pycsv
+
+    from mix_id_engine.models import Track
+    from mix_id_engine.soulseek import (
+        clean_soulseek_artist,
+        clean_soulseek_title,
+        export_soulseek_csv,
+        sync_downloaded_tracks,
+    )
+
+    assert clean_soulseek_artist("Fred again.. & Anderson .Paak ft. CHIKA") == "Fred again & Anderson .Paak"
+    assert clean_soulseek_artist("YOTTO ft. Møøne") == "YOTTO"
+    assert clean_soulseek_title("Hannah (The Sun) [ATLANTIC (WARNER MUSIC") == "Hannah (The Sun)"
+    assert clean_soulseek_title("I’ll Keep Coming") == "I'll Keep Coming"
+    assert clean_soulseek_title("I Love You, Tokyo (Tiësto Rework") == "I Love You, Tokyo Tiesto Rework"
+
+    dl_dir = tmp_path / "dl"
+    q_dir = dl_dir / "sldl_queue"
+    q_dir.mkdir(parents=True)
+    audio = q_dir / "Hannah.flac"
+    audio.write_bytes(b"flac")
+    (q_dir / "_index.csv").write_text(
+        "filepath,artist,album,title,length,tracktype,state,failurereason\n"
+        "./Hannah.flac,Fred again,,Hannah (The Sun),-1,0,3,0\n",
+        encoding="utf-8",
+    )
+
+    cfg = AppConfig(project_root=tmp_path, data_dir=str(tmp_path / "data"), download_dir=str(dl_dir))
+    from mix_id_engine.db import MixDatabase
+
+    db = MixDatabase(cfg.db_path)
+    try:
+        t = Track(
+            canonical_artist="Fred again..",
+            canonical_title="Hannah (The Sun) [ATLANTIC (WARNER MUSIC",
+            max_rating=2,
+            soulseek_query="Fred again.. - Hannah (The Sun) [ATLANTIC (WARNER MUSIC",
+        )
+        db.conn.execute(
+            """
+            INSERT INTO tracks (
+                track_id, canonical_key, canonical_artist, canonical_title, mix_or_version, track_kind,
+                max_rating, soulseek_query, download_state, updated_at, dirty
+            ) VALUES (?, 'fred|hannah|', ?, ?, '', 'RELEASED', 2, ?, 'QUEUED', '2026-01-01T00:00:00Z', 1)
+            """,
+            (t.track_id, t.canonical_artist, t.canonical_title, t.soulseek_query),
+        )
+        db.conn.commit()
+        csv_out = tmp_path / "sldl_queue.csv"
+        export_soulseek_csv(db, csv_out)
+        rows = list(pycsv.DictReader(csv_out.open(encoding="utf-8")))
+        assert rows[0]["Artist"] == "Fred again"
+        assert rows[0]["Title"] == "Hannah (The Sun)"
+
+        sync = sync_downloaded_tracks(cfg, db)
+        assert sync["matched"] == 1
     finally:
         db.close()
