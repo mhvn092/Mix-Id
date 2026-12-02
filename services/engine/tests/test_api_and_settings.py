@@ -494,6 +494,19 @@ def test_manual_done_batch_status_and_cross_system_reconciliation(tmp_path: Path
 
         enriched = {row["set"]["set_id"]: row for row in client.get("/sets/enriched").json()}
         assert enriched[sid]["ready_to_archive"] is True
+        assert enriched[sid]["favs_count"] == 1
+
+        hidden = client.patch(f"/sets/{sid}", json={"hide_ided": True})
+        assert hidden.status_code == 200
+        enriched2 = {row["set"]["set_id"]: row for row in client.get("/sets/enriched").json()}
+        assert enriched2[sid]["ready_to_archive"] is False
+
+        s_ok = client.post("/sets", json={"title": "OK Only Set", "artist": "DJ"}).json()
+        m_ok = client.post(f"/sets/{s_ok['set_id']}/marks", json={"start_sec": 60, "rating": 0}).json()
+        client.post(f"/marks/{m_ok['mark_id']}/confirm", json={"artist": "DJ", "title": "Intro"})
+        enriched3 = {row["set"]["set_id"]: row for row in client.get("/sets/enriched").json()}
+        assert enriched3[s_ok["set_id"]]["favs_count"] == 0
+        assert enriched3[s_ok["set_id"]]["ready_to_archive"] is False
 
         status_empty = client.post("/sets/identify-batch", json={"set_ids": []})
         assert status_empty.status_code == 200

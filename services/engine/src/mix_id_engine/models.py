@@ -142,6 +142,8 @@ class MixSet(BaseModel):
     verdict: SetVerdict = SetVerdict.LISTENING
     no_download_set: bool = False
     manual_done: bool = False
+    hide_ided: bool = False
+    hide_favs_downloaded: bool = False
     tracklist_status: TracklistStatus = TracklistStatus.NONE
     tracklist_source_url: str = ""
     last_position_sec: int = 0

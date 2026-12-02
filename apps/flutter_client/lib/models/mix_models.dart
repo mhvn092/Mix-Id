@@ -53,6 +53,8 @@ class MixSet {
   final String verdict;
   final bool noDownloadSet;
   final bool manualDone;
+  final bool hideIded;
+  final bool hideFavsDownloaded;
   final String tracklistStatus;
   final String tracklistSourceUrl;
   final int lastPositionSec;
@@ -73,6 +75,8 @@ class MixSet {
     this.verdict = 'LISTENING',
     this.noDownloadSet = false,
     this.manualDone = false,
+    this.hideIded = false,
+    this.hideFavsDownloaded = false,
     this.tracklistStatus = 'NONE',
     this.tracklistSourceUrl = '',
     this.lastPositionSec = 0,
@@ -101,6 +105,9 @@ class MixSet {
         verdict: (j['verdict'] ?? 'LISTENING') as String,
         noDownloadSet: j['no_download_set'] == true || j['no_download_set'] == 1,
         manualDone: j['manual_done'] == true || j['manual_done'] == 1,
+        hideIded: j['hide_ided'] == true || j['hide_ided'] == 1,
+        hideFavsDownloaded:
+            j['hide_favs_downloaded'] == true || j['hide_favs_downloaded'] == 1,
         tracklistStatus: (j['tracklist_status'] ?? 'NONE') as String,
         tracklistSourceUrl: (j['tracklist_source_url'] ?? '') as String,
         lastPositionSec: (j['last_position_sec'] as num?)?.toInt() ?? 0,
@@ -547,6 +554,8 @@ class EnrichedSetRow {
   final int confirmedCount;
   final int pendingCount;
   final int needsReviewCount;
+  final int favsCount;
+  final int downloadedFavsCount;
   final int undownloadedCount;
   final int cuesCount;
   final bool readyToArchive;
@@ -557,6 +566,8 @@ class EnrichedSetRow {
     this.confirmedCount = 0,
     this.pendingCount = 0,
     this.needsReviewCount = 0,
+    this.favsCount = 0,
+    this.downloadedFavsCount = 0,
     this.undownloadedCount = 0,
     this.cuesCount = 0,
     this.readyToArchive = false,
@@ -568,6 +579,8 @@ class EnrichedSetRow {
         confirmedCount: (j['confirmed_count'] as num?)?.toInt() ?? 0,
         pendingCount: (j['pending_count'] as num?)?.toInt() ?? 0,
         needsReviewCount: (j['needs_review_count'] as num?)?.toInt() ?? 0,
+        favsCount: (j['favs_count'] as num?)?.toInt() ?? 0,
+        downloadedFavsCount: (j['downloaded_favs_count'] as num?)?.toInt() ?? 0,
         undownloadedCount: (j['undownloaded_count'] as num?)?.toInt() ?? 0,
         cuesCount: (j['cues_count'] as num?)?.toInt() ?? 0,
         readyToArchive: j['ready_to_archive'] == true,

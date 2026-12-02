@@ -342,10 +342,12 @@ class _SetsScreenState extends State<SetsScreen> {
         r.set.verdict != 'ARCHIVED' && r.set.verdict != 'DELETED';
     bool isIded(EnrichedSetRow r) =>
         isActive(r) &&
+        !r.set.hideIded &&
         (r.set.manualDone || (r.marksCount > 0 && r.confirmedCount == r.marksCount));
     bool isFavsDownloaded(EnrichedSetRow r) =>
         isActive(r) &&
-        (r.set.manualDone || (r.marksCount > 0 && r.undownloadedCount == 0));
+        !r.set.hideFavsDownloaded &&
+        (r.set.manualDone || (r.favsCount > 0 && r.undownloadedCount == 0));
     bool isIdedAndDownloaded(EnrichedSetRow r) =>
         isIded(r) && isFavsDownloaded(r);
 
@@ -557,8 +559,10 @@ class _SetsScreenState extends State<SetsScreen> {
                         if (r.cuesCount > 0) '${r.cuesCount} cues',
                         if (r.readyToArchive) 'Ready for Archive',
                       ];
-                      final allIded = s.manualDone || (r.marksCount > 0 && r.confirmedCount == r.marksCount);
-                      final favsDone = s.manualDone || (r.marksCount > 0 && r.undownloadedCount == 0);
+                      final allIded = !s.hideIded &&
+                          (s.manualDone || (r.marksCount > 0 && r.confirmedCount == r.marksCount));
+                      final favsDone = !s.hideFavsDownloaded &&
+                          (s.manualDone || (r.favsCount > 0 && r.undownloadedCount == 0));
                       return ListTile(
                         title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(
@@ -571,16 +575,48 @@ class _SetsScreenState extends State<SetsScreen> {
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             if (allIded)
-                              const Chip(
-                                label: Text('IDed'),
-                                backgroundColor: Color(0xFF1B3B2B),
+                              Chip(
+                                label: const Text('IDed'),
+                                backgroundColor: const Color(0xFF1B3B2B),
                                 side: BorderSide.none,
+                                deleteIcon: const Icon(Icons.close, size: 15),
+                                deleteButtonTooltipMessage: 'Remove IDed tag',
+                                onDeleted: widget.ctrl.engineOnline
+                                    ? () async {
+                                        try {
+                                          await widget.ctrl.engine.updateSetFlags(
+                                            s.setId,
+                                            hideIded: true,
+                                            manualDone: false,
+                                          );
+                                          await widget.ctrl.refreshFromEngine();
+                                        } catch (e) {
+                                          widget.ctrl.reportError('Remove IDed tag failed: $e');
+                                        }
+                                      }
+                                    : null,
                               ),
                             if (favsDone)
-                              const Chip(
-                                label: Text('Favs Downloaded'),
-                                backgroundColor: Color(0xFF19354F),
+                              Chip(
+                                label: const Text('Favs Downloaded'),
+                                backgroundColor: const Color(0xFF19354F),
                                 side: BorderSide.none,
+                                deleteIcon: const Icon(Icons.close, size: 15),
+                                deleteButtonTooltipMessage: 'Remove Favs Downloaded tag',
+                                onDeleted: widget.ctrl.engineOnline
+                                    ? () async {
+                                        try {
+                                          await widget.ctrl.engine.updateSetFlags(
+                                            s.setId,
+                                            hideFavsDownloaded: true,
+                                            manualDone: false,
+                                          );
+                                          await widget.ctrl.refreshFromEngine();
+                                        } catch (e) {
+                                          widget.ctrl.reportError('Remove tag failed: $e');
+                                        }
+                                      }
+                                    : null,
                               ),
                             if ((r.readyToArchive || allIded) &&
                                 s.verdict != 'ARCHIVED' &&
@@ -609,6 +645,22 @@ class _SetsScreenState extends State<SetsScreen> {
                                   try {
                                     if (action == 'toggle_manual_done') {
                                       await widget.ctrl.engine.setManualDone(s.setId, !s.manualDone);
+                                    } else if (action == 'hide_ided') {
+                                      await widget.ctrl.engine.updateSetFlags(
+                                        s.setId,
+                                        hideIded: !s.hideIded,
+                                      );
+                                    } else if (action == 'hide_favs_dl') {
+                                      await widget.ctrl.engine.updateSetFlags(
+                                        s.setId,
+                                        hideFavsDownloaded: !s.hideFavsDownloaded,
+                                      );
+                                    } else if (action == 'restore_tags') {
+                                      await widget.ctrl.engine.updateSetFlags(
+                                        s.setId,
+                                        hideIded: false,
+                                        hideFavsDownloaded: false,
+                                      );
                                     } else if (action == 'archive') {
                                       await widget.ctrl.engine.updateSetVerdict(s.setId, 'ARCHIVED');
                                     }
@@ -626,6 +678,25 @@ class _SetsScreenState extends State<SetsScreen> {
                                           : 'Mark IDed & Downloaded',
                                     ),
                                   ),
+                                  if (allIded || s.hideIded)
+                                    PopupMenuItem(
+                                      value: 'hide_ided',
+                                      child: Text(s.hideIded ? 'Restore IDed Tag' : 'Remove IDed Tag'),
+                                    ),
+                                  if (favsDone || s.hideFavsDownloaded)
+                                    PopupMenuItem(
+                                      value: 'hide_favs_dl',
+                                      child: Text(
+                                        s.hideFavsDownloaded
+                                            ? 'Restore Favs Downloaded Tag'
+                                            : 'Remove Favs Downloaded Tag',
+                                      ),
+                                    ),
+                                  if (s.hideIded || s.hideFavsDownloaded)
+                                    const PopupMenuItem(
+                                      value: 'restore_tags',
+                                      child: Text('Restore All Hidden Tags'),
+                                    ),
                                   if (s.verdict != 'ARCHIVED')
                                     const PopupMenuItem(
                                       value: 'archive',

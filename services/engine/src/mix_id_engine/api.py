@@ -95,6 +95,8 @@ class UpdateSetRequest(BaseModel):
     verdict: SetVerdict | None = None
     no_download_set: bool | None = None
     manual_done: bool | None = None
+    hide_ided: bool | None = None
+    hide_favs_downloaded: bool | None = None
     last_position_sec: int | None = None
     trash_file: bool = False
     force_trash: bool = False
@@ -569,6 +571,13 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             updates["no_download_set"] = req.no_download_set
         if req.manual_done is not None:
             updates["manual_done"] = req.manual_done
+            if req.manual_done:
+                updates["hide_ided"] = False
+                updates["hide_favs_downloaded"] = False
+        if req.hide_ided is not None:
+            updates["hide_ided"] = req.hide_ided
+        if req.hide_favs_downloaded is not None:
+            updates["hide_favs_downloaded"] = req.hide_favs_downloaded
         if req.last_position_sec is not None:
             updates["last_position_sec"] = req.last_position_sec
 

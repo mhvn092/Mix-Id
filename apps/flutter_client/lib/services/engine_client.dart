@@ -127,10 +127,23 @@ class EngineClient {
   }
 
   Future<MixSet> setManualDone(String setId, bool manualDone) async {
+    return updateSetFlags(setId, manualDone: manualDone);
+  }
+
+  Future<MixSet> updateSetFlags(
+    String setId, {
+    bool? manualDone,
+    bool? hideIded,
+    bool? hideFavsDownloaded,
+  }) async {
     final res = await _http.patch(
       _u('/sets/$setId'),
       headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'manual_done': manualDone}),
+      body: jsonEncode({
+        if (manualDone != null) 'manual_done': manualDone,
+        if (hideIded != null) 'hide_ided': hideIded,
+        if (hideFavsDownloaded != null) 'hide_favs_downloaded': hideFavsDownloaded,
+      }),
     );
     _ensureOk(res);
     final body = jsonDecode(res.body) as Map<String, dynamic>;

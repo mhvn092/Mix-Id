@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS sets (
     verdict TEXT NOT NULL DEFAULT 'LISTENING',
     no_download_set INTEGER NOT NULL DEFAULT 0,
     manual_done INTEGER NOT NULL DEFAULT 0,
+    hide_ided INTEGER NOT NULL DEFAULT 0,
+    hide_favs_downloaded INTEGER NOT NULL DEFAULT 0,
     tracklist_status TEXT NOT NULL DEFAULT 'NONE',
     tracklist_source_url TEXT NOT NULL DEFAULT '',
     last_position_sec INTEGER NOT NULL DEFAULT 0,
@@ -175,11 +177,12 @@ class MixDatabase:
         set_cols = {
             r[1] for r in self.conn.execute("PRAGMA table_info(sets)").fetchall()
         }
-        if "manual_done" not in set_cols:
-            self.conn.execute(
-                "ALTER TABLE sets ADD COLUMN manual_done INTEGER NOT NULL DEFAULT 0"
-            )
-            self.conn.commit()
+        for col in ("manual_done", "hide_ided", "hide_favs_downloaded"):
+            if col not in set_cols:
+                self.conn.execute(
+                    f"ALTER TABLE sets ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+                )
+        self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
@@ -191,10 +194,11 @@ class MixDatabase:
             """
             INSERT INTO sets (
                 set_id, title, artist, event_or_series, source_url, youtube_id,
-                fast_hash, local_rel_path, duration_sec, verdict, no_download_set, manual_done,
+                fast_hash, local_rel_path, duration_sec, verdict, no_download_set,
+                manual_done, hide_ided, hide_favs_downloaded,
                 tracklist_status, tracklist_source_url, last_position_sec, notes,
                 created_at, updated_at, dirty
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(set_id) DO UPDATE SET
                 title=excluded.title,
                 artist=excluded.artist,
@@ -207,6 +211,8 @@ class MixDatabase:
                 verdict=excluded.verdict,
                 no_download_set=excluded.no_download_set,
                 manual_done=excluded.manual_done,
+                hide_ided=excluded.hide_ided,
+                hide_favs_downloaded=excluded.hide_favs_downloaded,
                 tracklist_status=excluded.tracklist_status,
                 tracklist_source_url=excluded.tracklist_source_url,
                 last_position_sec=excluded.last_position_sec,
@@ -227,6 +233,8 @@ class MixDatabase:
                 item.verdict.value,
                 int(item.no_download_set),
                 int(item.manual_done),
+                int(item.hide_ided),
+                int(item.hide_favs_downloaded),
                 item.tracklist_status.value,
                 item.tracklist_source_url,
                 item.last_position_sec,
@@ -252,6 +260,8 @@ class MixDatabase:
             verdict=SetVerdict(row["verdict"]),
             no_download_set=bool(row["no_download_set"]),
             manual_done=bool(row["manual_done"]) if "manual_done" in row.keys() else False,
+            hide_ided=bool(row["hide_ided"]) if "hide_ided" in row.keys() else False,
+            hide_favs_downloaded=bool(row["hide_favs_downloaded"]) if "hide_favs_downloaded" in row.keys() else False,
             tracklist_status=TracklistStatus(row["tracklist_status"]),
             tracklist_source_url=row["tracklist_source_url"],
             last_position_sec=row["last_position_sec"],
@@ -857,6 +867,11 @@ class MixDatabase:
                 SUM(CASE WHEN m.status IN ('CONFIRMED','MASHUP_CONFIRMED','UNRELEASED_ID') THEN 1 ELSE 0 END) AS done_cnt,
                 SUM(CASE WHEN m.status IN ('PENDING','AI_QUEUED','UNIDENTIFIED') THEN 1 ELSE 0 END) AS pending_cnt,
                 SUM(CASE WHEN m.status = 'NEEDS_REVIEW' THEN 1 ELSE 0 END) AS review_cnt,
+                SUM(CASE WHEN m.rating >= 2 THEN 1 ELSE 0 END) AS favs_cnt,
+                SUM(
+                    CASE WHEN m.rating >= 2 AND t.track_id IS NOT NULL AND t.download_state = 'DOWNLOADED'
+                    THEN 1 ELSE 0 END
+                ) AS dl_favs_cnt,
                 SUM(
                     CASE WHEN m.rating >= 2 AND (
                         t.track_id IS NULL OR t.download_state NOT IN ('DOWNLOADED','SNIPPET_ARCHIVED','SKIPPED','WATCHLIST_ID')
@@ -879,17 +894,21 @@ class MixDatabase:
             total = int(m.get("total") or 0)
             pending = int(m.get("pending_cnt") or 0)
             review = int(m.get("review_cnt") or 0)
+            favs_cnt = int(m.get("favs_cnt") or 0)
+            dl_favs_cnt = int(m.get("dl_favs_cnt") or 0)
             undl = int(m.get("undownloaded_cnt") or 0)
             ready = (
                 s.verdict != SetVerdict.ARCHIVED
                 and s.verdict != SetVerdict.DELETED
+                and not s.hide_ided
+                and not s.hide_favs_downloaded
                 and (
                     s.manual_done
                     or (
                         (total > 0 or s.no_download_set)
                         and pending == 0
                         and review == 0
-                        and (s.no_download_set or undl == 0)
+                        and (s.no_download_set or (favs_cnt > 0 and undl == 0))
                     )
                 )
             )
@@ -900,6 +919,8 @@ class MixDatabase:
                     "confirmed_count": int(m.get("done_cnt") or 0),
                     "pending_count": pending,
                     "needs_review_count": review,
+                    "favs_count": favs_cnt,
+                    "downloaded_favs_count": dl_favs_cnt,
                     "undownloaded_count": 0 if s.no_download_set else undl,
                     "cues_count": int(cues_by_set.get(s.set_id) or 0),
                     "ready_to_archive": ready,
