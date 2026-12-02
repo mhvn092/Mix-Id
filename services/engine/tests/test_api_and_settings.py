@@ -537,9 +537,11 @@ def test_soulseek_csv_sanitization_and_index_matching(tmp_path: Path) -> None:
 
     assert clean_soulseek_artist("Fred again.. & Anderson .Paak ft. CHIKA") == "Fred again & Anderson .Paak"
     assert clean_soulseek_artist("YOTTO ft. Møøne") == "YOTTO"
+    assert clean_soulseek_artist("Metro Boomin - Red Bull Symphonic (Full Performance)") == "Metro Boomin"
     assert clean_soulseek_title("Hannah (The Sun) [ATLANTIC (WARNER MUSIC") == "Hannah (The Sun)"
     assert clean_soulseek_title("I’ll Keep Coming") == "I'll Keep Coming"
     assert clean_soulseek_title("I Love You, Tokyo (Tiësto Rework") == "I Love You, Tokyo Tiesto Rework"
+    assert clean_soulseek_title("Hollow W MEDUZA ft. Shells - Born To Love") == "Hollow"
 
     dl_dir = tmp_path / "dl"
     q_dir = dl_dir / "sldl_queue"
@@ -548,7 +550,7 @@ def test_soulseek_csv_sanitization_and_index_matching(tmp_path: Path) -> None:
     audio.write_bytes(b"flac")
     (q_dir / "_index.csv").write_text(
         "filepath,artist,album,title,length,tracktype,state,failurereason\n"
-        "./Hannah.flac,Fred again,,Hannah (The Sun),-1,0,3,0\n",
+        "./Hannah.flac,Fred again,,Hannah (The Sun),-1,0,1,0\n",
         encoding="utf-8",
     )
 

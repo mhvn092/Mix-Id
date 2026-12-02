@@ -53,20 +53,35 @@ def clean_soulseek_artist(artist: str) -> str:
         return ""
     s = _fold_ascii(orig)
     s = re.sub(r"\s*\|.*$", "", s)
+    s = re.sub(
+        r"\s*\((?:full\s+(?:performance|set|show)|live[^)]*)\)",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
+    s = re.sub(
+        r"\s*-\s*(?:red bull symphonic|boiler room|tomorrowland|live\s+(?:at|@|in)\b).*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    )
     s = re.sub(r"\s+(?:ft\.?|feat\.?|featuring)\b.*$", "", s, flags=re.IGNORECASE)
     s = re.sub(r"\.{2,}", " ", s)
+    s = re.sub(r"\s+,", ",", s)
     s = re.sub(r"\s+", " ", s).strip(" ,;-")
     return s or _fold_ascii(orig).strip()
 
 
 def clean_soulseek_title(title: str) -> str:
-    """Clean track title (brackets, truncated labels, smart quotes, feat.) for Soulseek CSV."""
+    """Clean track title (brackets, truncated labels, mashup overlays, feat.) for Soulseek CSV."""
     orig = title.strip()
     if not orig:
         return ""
     s = _fold_ascii(orig)
     # Strip complete or truncated/unclosed bracketed tags like [ATLANTIC (WARNER MUSIC
     s = re.sub(r"\s*\[[^\]]*\]?", " ", s)
+    # Strip mashup/overlay markers (w/ ... or uppercase W Artist...)
+    s = re.sub(r"\s+(?:w/|W(?=\s+[A-Z0-9]))\s*.*$", "", s)
     # Strip feat/ft clauses inside parens or trailing
     s = re.sub(r"\s*\((?:ft\.?|feat\.?|featuring)\b[^)]*\)", " ", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:ft\.?|feat\.?|featuring)\b.*$", "", s, flags=re.IGNORECASE)
@@ -81,6 +96,7 @@ def clean_soulseek_title(title: str) -> str:
     if s.count("(") > s.count(")"):
         s = s.replace("(", " ")
     s = re.sub(r"\.{2,}", " ", s)
+    s = re.sub(r"\s+,", ",", s)
     s = re.sub(r"\s+", " ", s).strip(" ,;-")
     return s or _fold_ascii(orig).strip()
 
@@ -102,7 +118,7 @@ def _parse_sockseek_indexes(
                     title = (row.get("title") or "").strip()
                     state = (row.get("state") or "").strip()
                     reason = (row.get("failurereason") or "").strip()
-                    if rel_fp and state in {"3", ""}:
+                    if rel_fp and state in {"1", "3", ""}:
                         resolved = (idx_path.parent / rel_fp).resolve()
                         if resolved.is_file() and not resolved.name.endswith(".incomplete"):
                             na = _norm_match_text(artist)
@@ -442,18 +458,25 @@ def start_sldl_background(cfg: AppConfig, db: MixDatabase) -> dict[str, object]:
 
     dl_dir = Path(cfg.download_dir).expanduser()
     dl_dir.mkdir(parents=True, exist_ok=True)
+    # Link any already-downloaded files in dl_dir/_index.csv before invoking sockseek
+    pre_sync = sync_downloaded_tracks(cfg, db)
     csv_path = cfg.resolved_data_dir / "sldl_queue.csv"
     tracks = export_soulseek_csv(db, csv_path)
     if not tracks:
+        pre_matched = int(pre_sync.get("matched") or 0)  # type: ignore[arg-type]
         with _SLDL_LOCK:
             _SLDL_STATE.update(
                 {
                     "running": False,
                     "queued": 0,
-                    "downloaded": 0,
+                    "downloaded": pre_matched,
                     "error": "",
                     "returncode": 0,
-                    "logs": ["No QUEUED tracks found to download."],
+                    "logs": [
+                        f"All queued tracks were already downloaded! Matched {pre_matched} track(s) in {dl_dir}."
+                        if pre_matched > 0
+                        else "No QUEUED tracks found to download."
+                    ],
                 }
             )
         return get_sldl_status()
