@@ -474,6 +474,22 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
                               onPressed: () => _updateTrack(t.trackId, 'QUEUED'),
                               child: const Text('Queue'),
                             ),
+                          if (widget.ctrl.engineOnline && t.downloadState == 'DOWNLOADED')
+                            IconButton(
+                              tooltip: 'Wrong file -> Delete & Re-queue',
+                              icon: const Icon(Icons.replay),
+                              onPressed: () async {
+                                try {
+                                  await widget.ctrl.engine.updateTrack(t.trackId, {
+                                    'download_state': 'QUEUED',
+                                    'delete_file': true,
+                                  });
+                                  await widget.ctrl.refreshFromEngine();
+                                } catch (e) {
+                                  widget.ctrl.reportError('Re-queue failed: $e');
+                                }
+                              },
+                            ),
                           if (widget.ctrl.engineOnline && t.downloadState != 'DOWNLOADED')
                             OutlinedButton(
                               onPressed: () => _updateTrack(t.trackId, 'DOWNLOADED'),

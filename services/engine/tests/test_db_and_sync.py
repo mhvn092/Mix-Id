@@ -116,7 +116,7 @@ def test_sldl_args_prefer_320_256_without_hard_block(tmp_path: Path) -> None:
     assert "--pref-max-bitrate" in args
     assert "320" in args
     assert "--min-bitrate" in args
-    assert "96" in args
+    assert "192" in args
     # Must NOT have a hard --format mp3 restriction that rejects FLAC fallback
     assert "--format" not in args
 

@@ -12,7 +12,16 @@ from mix_id_engine.config import AppConfig
 from mix_id_engine.db import MixDatabase
 from mix_id_engine.models import DownloadState, QualityProfile, Track
 
-BANNED_SET_KEYWORDS = ("live set", "boiler room", "tomorrowland", "full set", "continuous mix")
+BANNED_SET_KEYWORDS = (
+    "live set",
+    "boiler room",
+    "tomorrowland",
+    "full set",
+    "continuous mix",
+    " teaser",
+    " preview",
+)
+_YEAR_RE = re.compile(r"\b(19\d\d|20\d\d)\b")
 AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".opus", ".ogg", ".aac"}
 
 _FOLD_MAP = str.maketrans(
@@ -101,6 +110,39 @@ def clean_soulseek_title(title: str) -> str:
     return s or _fold_ascii(orig).strip()
 
 
+def clean_soulseek_artist_variants(artist: str, title: str = "") -> str:
+    """Return semicolon-separated artist candidates for sockseek --fallback-level 2."""
+    variants: list[str] = []
+    primary = clean_soulseek_artist(artist)
+    if primary:
+        variants.append(primary)
+        for part in re.split(r"\s*,\s*|\s+&\s+", primary):
+            p = part.strip()
+            if p and p.lower() not in {v.lower() for v in variants}:
+                variants.append(p)
+
+    # Soundtrack/series prefix before '|': "Death Stranding | Low Roar..." -> add "Low Roar"
+    if "|" in artist:
+        tail = clean_soulseek_artist(artist.split("|", 1)[1].split(" and ", 1)[0])
+        if tail and tail.lower() not in {v.lower() for v in variants} and "full show" not in tail.lower():
+            variants.insert(0, tail)
+
+    # Remixer credit in title: "I Love You, Tokyo (Tiesto Rework)" -> add "Tiesto"
+    if title:
+        m = re.search(
+            r"\(([^()]+?)\s+(?:\d{4}\s+)?(?:remix|rework|bootleg|edit|vip)\b",
+            _fold_ascii(title),
+            flags=re.IGNORECASE,
+        )
+        if m:
+            remixer = re.sub(r"^['\"]|['\"]$", "", m.group(1).strip())
+            remixer = re.sub(r"\s+in\s+search\s+of\s+sunrise.*$", "", remixer, flags=re.IGNORECASE).strip()
+            if remixer and len(remixer) >= 3 and remixer.lower() not in {v.lower() for v in variants}:
+                variants.append(remixer)
+
+    return "; ".join(variants)
+
+
 def _parse_sockseek_indexes(
     dl_dir: Path,
 ) -> tuple[dict[tuple[str, str], Path], dict[str, list[tuple[str, Path]]], list[str]]:
@@ -176,12 +218,27 @@ def build_sldl_args(
                 "--no-config",
                 "--remove-ft",
                 "--remove-brackets",
+                "--strict-title",
+                "--pref-strict-artist",
+                "--fallback-level",
+                "2",
+                "--length-tol",
+                str(sc.length_tolerance_sec),
             ]
         )
     else:
-        args.extend(["--path", str(download_dir), "--print", "results"])
+        args.extend(
+            [
+                "--path",
+                str(download_dir),
+                "--print",
+                "results",
+                "--length-tol",
+                str(sc.length_tolerance_sec),
+                "--desperate",
+            ]
+        )
 
-    args.extend(["--length-tol", str(sc.length_tolerance_sec), "--desperate"])
     if sc.listen_port > 0:
         args.extend(["--listen-port", str(sc.listen_port)])
     elif is_sockseek:
@@ -192,7 +249,7 @@ def build_sldl_args(
         args.extend(["--pass", sc.password])
 
     if sc.quality_profile == QualityProfile.PREFER_320_256:
-        # Prefer 320/256 kbps mp3/m4a/opus, accept higher (FLAC) or lower (>=96k) as fallback
+        # Prefer 320/256 kbps mp3/m4a/opus, accept FLAC/192k minimum (reject low-bitrate rips)
         args.extend(
             [
                 "--pref-format",
@@ -202,7 +259,7 @@ def build_sldl_args(
                 "--pref-max-bitrate",
                 "320",
                 "--min-bitrate",
-                "96",
+                "192",
             ]
         )
     elif sc.quality_profile == QualityProfile.FLAC_PREFERRED:
@@ -232,7 +289,7 @@ def export_soulseek_csv(db: MixDatabase, out_csv: Path, *, min_rating: int = 0) 
             )
             writer.writerow(
                 [
-                    clean_soulseek_artist(t.canonical_artist),
+                    clean_soulseek_artist_variants(t.canonical_artist, title_full),
                     clean_soulseek_title(title_full),
                     "",
                     t.duration_sec or "",
@@ -299,15 +356,28 @@ def _match_downloaded_tracks_detailed(
         nt_clean = _norm_match_text(clean_soulseek_title(title_full))
         nt_base = _norm_match_text(t.canonical_title)
 
-        match = (
+        expected_years = _YEAR_RE.findall(title_full)
+
+        def _is_valid_match(cand_path: Path) -> bool:
+            stem_low = cand_path.stem.lower()
+            if any(bad in stem_low for bad in BANNED_SET_KEYWORDS):
+                return False
+            if re.search(r"\bclip\b", stem_low) and "clip" not in title_full.lower():
+                return False
+            if expected_years and not all(yr in cand_path.stem for yr in expected_years):
+                return False
+            return True
+
+        cand_direct = (
             by_at.get((na, nt_full))
             or by_at.get((na_clean, nt_clean))
             or by_at.get((na, nt_base))
             or by_at.get((na_clean, nt_base))
         )
+        match = cand_direct if (cand_direct and _is_valid_match(cand_direct)) else None
         if not match:
             for nt_try in (nt_full, nt_clean, nt_base):
-                candidates = by_title.get(nt_try, [])
+                candidates = [c for c in by_title.get(nt_try, []) if _is_valid_match(c[1])]
                 if len(candidates) == 1:
                     match = candidates[0][1]
                     break
@@ -332,7 +402,7 @@ def _match_downloaded_tracks_detailed(
                         (len(all_tokens) >= 2 and all(tok in _norm_match_text(p.stem) for tok in all_tokens[:3]))
                         or (len(title_tokens) >= 2 and all(tok in _norm_match_text(p.stem) for tok in title_tokens))
                     )
-                    and not any(bad in p.stem.lower() for bad in BANNED_SET_KEYWORDS)
+                    and _is_valid_match(p)
                 ),
                 None,
             )

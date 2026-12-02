@@ -530,6 +530,7 @@ def test_soulseek_csv_sanitization_and_index_matching(tmp_path: Path) -> None:
     from mix_id_engine.models import Track
     from mix_id_engine.soulseek import (
         clean_soulseek_artist,
+        clean_soulseek_artist_variants,
         clean_soulseek_title,
         export_soulseek_csv,
         sync_downloaded_tracks,
@@ -538,6 +539,8 @@ def test_soulseek_csv_sanitization_and_index_matching(tmp_path: Path) -> None:
     assert clean_soulseek_artist("Fred again.. & Anderson .Paak ft. CHIKA") == "Fred again & Anderson .Paak"
     assert clean_soulseek_artist("YOTTO ft. Møøne") == "YOTTO"
     assert clean_soulseek_artist("Metro Boomin - Red Bull Symphonic (Full Performance)") == "Metro Boomin"
+    assert "Low Roar" in clean_soulseek_artist_variants("Death Stranding | Low Roar and Cinematic Ambience | 4K")
+    assert "Tiesto" in clean_soulseek_artist_variants("Daniel Lopatin", "I Love You, Tokyo (Tiësto Rework")
     assert clean_soulseek_title("Hannah (The Sun) [ATLANTIC (WARNER MUSIC") == "Hannah (The Sun)"
     assert clean_soulseek_title("I’ll Keep Coming") == "I'll Keep Coming"
     assert clean_soulseek_title("I Love You, Tokyo (Tiësto Rework") == "I Love You, Tokyo Tiesto Rework"

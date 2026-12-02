@@ -144,6 +144,7 @@ class UpdateTrackRequest(BaseModel):
     canonical_title: str | None = None
     mix_or_version: str | None = None
     track_kind: TrackKind | None = None
+    delete_file: bool = False
 
 
 class ClientSecretsRequest(BaseModel):
@@ -937,12 +938,20 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
                 target_state = DownloadState.WATCHLIST_ID
             elif t.download_state == DownloadState.WATCHLIST_ID:
                 target_state = DownloadState.NOT_QUEUED
+        rel_path = t.downloaded_rel_path
+        if req.delete_file and rel_path:
+            dl_dir = Path(app_cfg.download_dir).expanduser().resolve()
+            bad_file = (dl_dir / rel_path).resolve()
+            if bad_file.is_relative_to(dl_dir) and bad_file.is_file():
+                bad_file.unlink(missing_ok=True)
+            rel_path = ""
+            t = t.model_copy(update={"downloaded_rel_path": ""})
         if target_state == DownloadState.QUEUED:
             if t.track_kind == TrackKind.UNRELEASED_ID or not t.canonical_title.strip():
                 raise HTTPException(status_code=422, detail="Choose an identified track to queue")
             db.queue_track(t)
         elif target_state is not None:
-            db.update_track_download_state(track_id, target_state, t.downloaded_rel_path)
+            db.update_track_download_state(track_id, target_state, rel_path)
         return db.get_track(track_id)
 
     @app.post("/tracks/check-ids")
