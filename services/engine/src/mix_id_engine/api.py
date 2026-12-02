@@ -882,13 +882,35 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             lambda fresh: db.update_candidate_preview(candidate_id, fresh.preview_url, fresh.provider),
         )
 
+    def _downloaded_track_file_response(track: Track) -> FileResponse | None:
+        if not track.downloaded_rel_path:
+            return None
+        dl_dir = Path(app_cfg.download_dir).expanduser().resolve()
+        audio_path = (dl_dir / track.downloaded_rel_path).resolve()
+        if audio_path.is_relative_to(dl_dir) and audio_path.is_file():
+            return FileResponse(audio_path, filename=audio_path.name)
+        return None
+
     async def _track_preview(track: Track) -> Response:
-        return await _audio_preview(
-            track.canonical_artist,
-            track.canonical_title,
-            track.preview_url,
-            lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
-        )
+        try:
+            return await _audio_preview(
+                track.canonical_artist,
+                track.canonical_title,
+                track.preview_url,
+                lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
+            )
+        except HTTPException as exc:
+            if exc.status_code != 404 or "|" not in track.canonical_artist:
+                raise
+            clean_artist = track.canonical_artist.split("|", 1)[1].split(" and ", 1)[0].strip()
+            if not clean_artist:
+                raise
+            return await _audio_preview(
+                clean_artist,
+                track.canonical_title,
+                "",
+                lambda fresh: db.update_track_preview(track.track_id, fresh.preview_url),
+            )
 
     @app.get("/marks/{mark_id}/preview", response_model=None)
     async def get_mark_preview(mark_id: str) -> Response:
@@ -897,12 +919,16 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Mark not found")
         if mark.status in {MarkStatus.CONFIRMED, MarkStatus.MASHUP_CONFIRMED}:
             track = db.get_track(mark.confirmed_track_id)
-            if track and track.track_kind != TrackKind.UNRELEASED_ID:
-                try:
-                    return await _track_preview(track)
-                except HTTPException as exc:
-                    if exc.status_code not in {404, 502}:
-                        raise
+            if track:
+                local_dl = _downloaded_track_file_response(track)
+                if local_dl is not None:
+                    return local_dl
+                if track.track_kind != TrackKind.UNRELEASED_ID:
+                    try:
+                        return await _track_preview(track)
+                    except HTTPException as exc:
+                        if exc.status_code not in {404, 502}:
+                            raise
         return await asyncio.to_thread(get_snippet, mark_id)
 
     # --- Tracks & Soulseek ---
@@ -1020,11 +1046,9 @@ def create_app(cfg: AppConfig | None = None) -> FastAPI:
         t = db.get_track(track_id)
         if not t:
             raise HTTPException(status_code=404, detail="Track not found")
-        if t.downloaded_rel_path:
-            dl_dir = Path(app_cfg.download_dir).expanduser().resolve()
-            audio_path = (dl_dir / t.downloaded_rel_path).resolve()
-            if audio_path.is_relative_to(dl_dir) and audio_path.is_file():
-                return FileResponse(audio_path, filename=audio_path.name)
+        local_dl = _downloaded_track_file_response(t)
+        if local_dl is not None:
+            return local_dl
         if t.track_kind != TrackKind.UNRELEASED_ID and t.canonical_title.strip():
             try:
                 return await _track_preview(t)

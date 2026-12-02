@@ -453,6 +453,10 @@ def test_sync_downloaded_tracks_uses_sockseek_index_and_serves_audio(tmp_path: P
         assert preview_res.status_code == 200
         assert preview_res.content == b"fake flac bytes"
 
+        mark_preview_res = client.get(f"/marks/{m1['mark_id']}/preview")
+        assert mark_preview_res.status_code == 200
+        assert mark_preview_res.content == b"fake flac bytes"
+
         m3 = client.post(f"/sets/{s['set_id']}/marks", json={"start_sec": 180, "rating": 2}).json()
         client.post(
             f"/marks/{m3['mark_id']}/confirm",
